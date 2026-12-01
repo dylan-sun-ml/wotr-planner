@@ -564,6 +564,14 @@ table.camp-can .cancell{display:inline-flex;align-items:center;gap:.3rem;margin:
   table.skillgrid th.skname,table.camp-can th.skname{position:sticky;left:0;background:var(--surface);z-index:1;white-space:normal;min-width:6.5rem}
   .view-context table.skillgrid thead th.who{min-width:3.6rem;max-width:5rem;font-size:var(--fs-s)}
 }
+/* the mythic path: its own block in the level rail */
+.rail-sec{margin:.6rem 0 .2rem;padding:.2rem .4rem;font-weight:600;color:var(--violet);border-top:1px solid var(--line)}
+/* Buffs: names may wrap instead of being cut */
+.view-buffs th.who{white-space:normal;max-width:7rem;vertical-align:bottom;line-height:1.15}
+.view-buffs th.who.pet{font-style:italic;color:var(--mute)}
+/* Edit: class names stay on one line; the choices column wraps */
+table.overview td:nth-child(2){white-space:nowrap}
+@media (max-width:600px){table.overview td:nth-child(2){white-space:normal}}
 
 </style>
 </head>
@@ -6843,6 +6851,12 @@ table.camp-can .cancell{display:inline-flex;align-items:center;gap:.3rem;margin:
         area: t.target === 'party' || t.target === 'area' || /communal/i.test(nm) };
     }
     scrollOk(sid) { return this.scrolls ? this.scrolls.has(sid) : true; }
+    // Brown-Fur Transmuter's Share Transmutation (feature c4ed8d1a…, ability "Share Transmutation"): her transmutation
+    // spells with range Personal can be cast on allies. A self-only transmutation buff can then come from her.
+    shares(m, sid) {
+      if (this._share === undefined) { const f = this.db.byGuid.get('c4ed8d1a90c93754eacea361653a7d56'); this._share = f == null ? null : f; }
+      return this._share != null && !!m.unit && m.unit.hasFact(this._share) && this.schoolOf(sid) === 'Transmutation';
+    }
 
     // ---- per member context -----------------------------------------------------------------------
     member(build, i, opts, atLevel) {
@@ -6954,13 +6968,13 @@ table.camp-can .cancell{display:inline-flex;align-items:center;gap:.3rem;margin:
             if (how == null) continue;
             // a spontaneous book with no cantrip picks (Bloodrager: max level goes -1 -> 0 -> 1, C# LearnSpellsOnRaiseLevel :590757)
             if (lv === 0 && how === 'learn' && bk.kind === 'spontaneous' && !this.pools(m, bk).some(p => p.level === 0 && !p.extra)) continue;
-            casters.push({ member: m.i, book: bk.guid, how, spellLevel: lv });
+            casters.push(Object.assign({ member: m.i, book: bk.guid, how, spellLevel: lv }, this.shape(sid).self && this.shares(m, sid) ? { share: true } : {}));
             level[bk.guid] = lv;
           }
         }
         if (!casters.length) continue;
         out.push({ spell: g, name: tg.name || this.db.name(sid), level, tags: (tg.tags || []).slice(),
-          target: tg.target === 'self' ? 'self' : (tg.target === 'party' || tg.target === 'area' ? 'party' : 'ally'), casters });
+          target: tg.target === 'self' && !casters.some(c => c.share) ? 'self' : tg.target === 'self' ? 'ally' : (tg.target === 'party' || tg.target === 'area' ? 'party' : 'ally'), casters });
       }
       return out;
     }
@@ -6977,6 +6991,8 @@ table.camp-can .cancell{display:inline-flex;align-items:center;gap:.3rem;margin:
       const E = this.E, db = this.db;
       const wants = (buffPlan && buffPlan.wants) || [], atLevel = buffPlan ? buffPlan.atLevel : 'final';
       const ms = builds.map((b, i) => this.member(b, i, opts, atLevel));
+      // pets (opts.pets: [{ owner, name }]) are targets after the members: they receive buffs but cast nothing
+      for (const pt of opts.pets || []) ms.push({ i: ms.length, name: pt.name || 'Pet', pet: true, owner: pt.owner, books: [], atStep: -1, unit: null, charLevel: 0, pins: [], pinsUnmet: [], build: {}, steps: [], last: -1 });
       const unmet = [];
 
       // pins: build.spellPins + the pins the engine derives (Spell Specialization, LearnSpell)
@@ -7054,7 +7070,7 @@ table.camp-can .cancell{display:inline-flex;align-items:center;gap:.3rem;margin:
         const sid = wsid, lsids = [wsid].concat(this.parentsOf(wsid));
         const mm = (w.metamagic || []).reduce((t, x) => t + (MM_COST[x] || 0), 0), heighten = (w.metamagic || []).includes('Heighten');
         const metas = (w.metamagic || []).filter(x => MM_COST[x] != null);
-        const targets = w.targets === 'party' || w.targets == null ? ms.map(m => m.i) : [].concat(w.targets).filter(t => Number.isInteger(t) && t >= 0 && t < ms.length);
+        const targets = w.targets === 'party' || w.targets == null ? ms.filter(m => !m.pet).map(m => m.i) : [].concat(w.targets).filter(t => Number.isInteger(t) && t >= 0 && t < ms.length);
         if (w.caster != null && !(Number.isInteger(w.caster) && w.caster >= 0 && w.caster < ms.length)) { unmet.push({ want: wi, spell: w.spell, why: ['The chosen caster is not a member of this party'] }); return; }
         const sh = this.shape(wsid), meta = !!(w.metamagic && w.metamagic.length), banned = new Set(w.banned || []);
         const mk = (ts, self) => jobs.push({ wi, sid, wsid, lsids, mm, metas, heighten, school: this.schoolOf(wsid), targets: ts, self, forced: w.caster != null ? w.caster : null, banned, meta, name: (this.tagOf(wsid) || {}).name || db.name(wsid) });
@@ -7067,7 +7083,7 @@ table.camp-can .cancell{display:inline-flex;align-items:center;gap:.3rem;margin:
       for (const j of jobs) {
         j.cands = [];
         for (const m of ms) {
-          if (j.self && m.i !== j.targets[0]) continue;
+          if (j.self && m.i !== j.targets[0] && !this.shares(m, j.wsid)) continue;
           if (j.forced != null && m.i !== j.forced) continue;
           if (j.banned.has(m.i)) continue;
           // a class or mythic ability the member has (hex, Angel ability…): no slot, no pick. Uses per day are not modelled.
@@ -7228,7 +7244,7 @@ table.camp-can .cancell{display:inline-flex;align-items:center;gap:.3rem;margin:
       let onList = false;
       const tgt = ms[j.targets[0]];
       for (const m of ms) {
-        if (j.self && m.i !== j.targets[0]) continue;
+        if (j.self && m.i !== j.targets[0] && !this.shares(m, j.wsid)) continue;
         if (j.forced != null && m.i !== j.forced) continue;
         for (let bi = 0; bi < m.books.length; bi++) {
           const bk = m.books[bi];
@@ -7554,7 +7570,7 @@ function CORE(self) {
     },
     spellSolve(a) {
       const x = eng(a.builds[0].rules), SP = spellPlan(x), t0 = Date.now();
-      const sol = SP.solve(a.builds, a.plan, { runs: runsFor(x, a.ids, a.builds), names: a.names });
+      const sol = SP.solve(a.builds, a.plan, { runs: runsFor(x, a.ids, a.builds), names: a.names, pets: a.pets || [] });
       sol.ms = Date.now() - t0;
       sol.names = names([sol.assignments, sol.learn, sol.slotUse, sol.unmet, sol.freeKnown]);
       return sol;
@@ -7706,14 +7722,17 @@ const Sync = (() => {
   const hash = o => { const t = JSON.stringify(o); let x = 2166136261; for (let i = 0; i < t.length; i++) { x ^= t.charCodeAt(i); x = Math.imul(x, 16777619); } return (x >>> 0).toString(36) + t.length; };
   const syncable = x => ({ id: x.id, build: x.build });
   // a device's first sync: its builds count as old, so the copies on GitHub win (new builds are still sent up)
-  const loadMeta = () => { if (!meta) { meta = store.get('syncMeta', null) || { items: {}, tomb: {}, fresh: true }; meta.items = meta.items || {}; meta.tomb = meta.tomb || {}; } return meta; };
-  // record which builds/parties changed since the last call (time-stamped), and deletions as tombstones
+  // v2: deletions recorded before 2026-12-01's fix could be guesses (a build missing from this browser); they are dropped
+  // once, and deletions that reached GitHub come back from there
+  const loadMeta = () => { if (!meta) { meta = store.get('syncMeta', null) || { items: {}, tomb: {}, fresh: true, v: 2 }; meta.items = meta.items || {}; meta.tomb = meta.tomb || {};
+    if (meta.v !== 2) { meta.tomb = {}; meta.v = 2; } } return meta; };
+  // record which builds/parties changed since the last call (time-stamped). Deletions are recorded only by forget()
+  // (the Delete buttons): a build merely missing here (storage cleared, an old tab) must never delete it everywhere.
   function stamp() {
-    const m = loadMeta(), now = Date.now(), seen = new Set();
-    const one = (kind, id, obj) => { const k = kind + ':' + id, h0 = hash(obj); seen.add(k); const e = m.items[k]; if (!e || e.h !== h0) m.items[k] = { h: h0, t: !e && m.fresh ? 0 : now }; delete m.tomb[k]; };
+    const m = loadMeta(), now = Date.now();
+    const one = (kind, id, obj) => { const k = kind + ':' + id, h0 = hash(obj); const e = m.items[k]; if (!e || e.h !== h0) m.items[k] = { h: h0, t: !e && m.fresh ? 0 : now }; delete m.tomb[k]; };
     for (const x of app.builds) one('b', x.id, syncable(x).build);
     for (const p of app.parties) one('p', p.id, p);
-    for (const k of Object.keys(m.items)) if (!seen.has(k)) { m.tomb[k] = now; delete m.items[k]; }
     delete m.fresh;
     store.set('syncMeta', m);
   }
@@ -7750,7 +7769,7 @@ const Sync = (() => {
       for (const r of remoteList || []) {
         const k = kind + ':' + r.id, mine = m.items[k], dead = m.tomb[k];
         if (dead && dead >= (r.t || 0)) continue;
-        if (!mine || (r.t || 0) > mine.t) { put(r); m.items[k] = { h: hash(kind === 'b' ? r.build : stripT(r)), t: r.t || 0 }; delete m.tomb[k]; changed = true; }
+        if (!mine || (r.t || 0) > mine.t || !list().some(x => x.id === r.id)) { put(r); m.items[k] = { h: hash(kind === 'b' ? r.build : stripT(r)), t: r.t || 0 }; delete m.tomb[k]; changed = true; }
       }
       for (const k of Object.keys(m.tomb)) if (k.startsWith(kind + ':') && !m.items[k]) { const i = list().findIndex(x => x.id === k.slice(2)); if (i >= 0) { list().splice(i, 1); changed = true; } }
     };
@@ -7761,7 +7780,7 @@ const Sync = (() => {
     }
     apply('b', () => app.builds, remote.builds, r => { const i = app.builds.findIndex(x => x.id === r.id); const x = { id: r.id, build: r.build }; if (i >= 0) app.builds[i] = x; else app.builds.push(x); });
     apply('p', () => app.parties, remote.parties, r => { const p = stripT(r); const i = app.parties.findIndex(x => x.id === r.id); if (i >= 0) app.parties[i] = p; else app.parties.push(p); });
-    for (const p of app.parties) p.members = p.members.filter(id => app.builds.some(y => y.id === id));
+    // a party keeps member ids whose build is not here (yet): dropping them would sync a smaller party everywhere
     if (!app.builds.some(y => y.id === app.active)) app.active = app.builds.length ? app.builds[0].id : null;
     store.set('syncMeta', m);
     return changed;
@@ -7796,6 +7815,7 @@ const Sync = (() => {
   return {
     S, token, gistId,
     canLock: () => !!(window.crypto && crypto.subtle),
+    forget(kind, id) { const m = loadMeta(), k = kind + ':' + id; m.tomb[k] = Date.now(); delete m.items[k]; store.set('syncMeta', m); },
     changed() { stamp(); if (!token()) return; clearTimeout(timer); timer = setTimeout(run, 2500); },
     pull() { return run(); },
     async connect(t) {
@@ -8469,7 +8489,8 @@ function addLevel(kind, at) {
   try { window.scrollTo({ top: 0 }); } catch (e) { }
 }
 // the single "Level up": the next character level, repeating the last class (the step's kind toggle makes it a mythic rank)
-const levelUp = () => addLevel('class');
+const levelUp = () => { const L = (entry().build.levels || []); let k = L.length; while (k > 1 && L[k - 1].kind === 'mythic') k--; addLevel('class', k < L.length ? k : null); };
+const mythicUp = () => addLevel('mythic');
 function removeLevel(i) {
   app.kindStash = null; app.phase = null;
   update(y => { y.levels.splice(i, 1); app.step = Math.max(0, i - 1); if (!y.levels.length) app.step = 'char'; });
@@ -8532,17 +8553,27 @@ VIEWS.build = function () {
   const items = [];
   if (ev.presets.length) items.push(h('small', { class: 'rail-note' }, 'Presets: ' + presetText(ev)));
   if (!n) items.push(railItem('char', 'Creation', fixed ? 'companion' : null, hb, hw, ev.norm.race));
+  const mItems = [];
   ev.steps.forEach((S, i) => {
     const myth = S.kind === 'mythic', c = i === 0 && !fixed && !myth;
     const sub = myth ? S.clsName || 'choose path' : (c ? 'Creation' + (S.clsName ? ', ' : '') : '') + (S.clsName ? S.clsName + ' ' + S.classLevel : c ? '' : 'choose class');
     const fl = S.flags.filter(f => !f.pet).concat(i === 0 ? head : []);
     const e = fl.filter(f => f.sev === 'error').length;
-    items.push(railItem(i, railLabel(S), sub || null, e, fl.length - e, S.cls || (c ? ev.norm.race : null), myth ? 'myth' : null));
+    (myth ? mItems : items).push(railItem(i, railLabel(S), sub || null, e, fl.length - e, S.cls || (c ? ev.norm.race : null), myth ? 'myth' : null));
   });
   // ghost row: the next level-up
   const lc = lastCls(b, 'class', n), nextLvl = (ev.final ? ev.final.charLevel : 0) + 1;
-  items.push(h('button', { type: 'button', class: 'rail-item ghost', onclick: levelUp, title: 'Add the next character level' },
+  const r0 = rulesOf(b), charCap = Math.max(r0.levelCap || 20, r0.toyboxCap24 ? 24 : 0, r0.toyboxCap40 || r0.allowPast20 || ev.steps.some(S => S.kind === 'mythic' && /Legend/.test(S.clsName || '')) ? 40 : 0);
+  if (nextLvl <= charCap || !n) items.push(h('button', { type: 'button', class: 'rail-item ghost', onclick: levelUp, title: 'Add the next character level' },
     h('span', { class: 'ico plus', 'aria-hidden': 'true' }, '+'), h('span', { class: 'rail-text' }, h('span', null, 'Level up'), h('small', null, ' · Level ' + nextLvl + (lc ? ' ' + nm(lc) : '')))));
+  // the mythic path: its own track (when each rank is taken does not matter for the finished build)
+  const mCap = rulesOf(b).mythicCap ?? 10, mHave = ev.final ? ev.final.mythicLevel : 0;
+  if (n) {
+    items.push(h('div', { class: 'rail-sec' }, 'Mythic path', h('small', { class: 'muted' }, ' · ' + mHave + ' of ' + mCap)));
+    items.push(...mItems);
+    if (mHave < mCap) items.push(h('button', { type: 'button', class: 'rail-item ghost', onclick: mythicUp, title: 'Add the next mythic rank' },
+      h('span', { class: 'ico plus', 'aria-hidden': 'true' }, '+'), h('span', { class: 'rail-text' }, h('span', null, 'Mythic rank'), h('small', null, ' · rank ' + (mHave + 1)))));
+  }
   if (ev.pets.length) items.push(railItem('pets', 'Pets', ev.pets.map(p => p.name + ' ' + p.level).join(', '), ev.flags.filter(f => f.pet && f.sev === 'error').length, 0, null));
   const rail = h('nav', { class: 'rail', 'aria-label': 'Level-ups' }, items);
   const stage = app.step === 'pets' ? petsView(x, ev) : stepView(x, ev, app.step === 'char' ? null : app.step);
@@ -8587,14 +8618,13 @@ function pointBuyCard(b, ev, take) {
     });
     const next = v < 18 ? cost(v + 1) - cost(v) : null, fa = ev.final.abilities[a];
     return h('tr', null, h('td', null, ABIL_SHORT[a]),
-      h('td', { class: 'pmcell' }, btn('−', () => step(-1), 'outline secondary pm', { disabled: v <= 7, 'aria-label': 'Lower ' + a }), h('strong', { class: 'pbv' }, v),
+      h('td', { class: 'pmcell', title: 'costs ' + cost(v) + (next == null ? '' : ' · next point costs ' + next) }, btn('−', () => step(-1), 'outline secondary pm', { disabled: v <= 7, 'aria-label': 'Lower ' + a }), h('strong', { class: 'pbv' }, v),
         btn('+', () => step(1), 'outline secondary pm', { disabled: v >= 18 || next > left, 'aria-label': 'Raise ' + a })),
-      h('td', { class: 'num' }, cost(v)), h('td', { class: 'num' }, next == null ? '—' : '+' + next),
       h('td', { class: 'num' }, fa.permanent, h('small', null, ' ' + sign(fa.mod))));
   });
   return card('Point buy', h('p', null, h('small', { class: left < 0 ? 'bad' : left > 0 ? 'warn' : 'okc' }, spent + ' of ' + total + ' points · ' + left + ' left')),
     h('div', { class: 'tw' }, h('table', { class: 'striped compact' },
-      h('thead', null, h('tr', null, h('th', null, 'Ability'), h('th', null, 'Score (7–18)'), h('th', { class: 'num' }, 'Cost'), h('th', { class: 'num' }, 'Next'), h('th', { class: 'num' }, 'Final'))),
+      h('thead', null, h('tr', null, h('th', null, 'Ability'), h('th', null, 'Base'), h('th', { class: 'num' }, 'Final'))),
       h('tbody', null, rows))),
     h('small', null, 'Final = after race, level-up increases and item enhancement, at the last level.'),
     flagLines(take ? take(f => f.field === 'pointBuy') : ev.flags.filter(f => f.field === 'pointBuy')));
@@ -8933,7 +8963,6 @@ VIEWS.edit = function () {
             onPick: o => { update(y => { y.race = o.key; const r = app.lists.races.find(z => z.race === o.key); if (!r || !r.selectableStat) delete y.raceStat; else if (!y.raceStat) y.raceStat = 'Strength'; }, { closePanel: true }); return false; } } }),
       flagLines(ev.flags.filter(f => f.step === -1 && f.field !== 'pointBuy'))),
     fixed ? card('Abilities', h('p', null, W.ABILITIES.map(a => ABIL_SHORT[a] + ' ' + T.abilities[a].permanent).join(' · '))) : pointBuyCard(b, ev, null),
-    card('Combat and defences', totalsView(T, { noSkills: true, noClasses: true })),
     card('Skills', skillTable(T)),
   ];
   // levels table: each row editable in place (expands to the step editor)
@@ -8958,7 +8987,11 @@ VIEWS.edit = function () {
       h('small', { class: 'muted' }, 'Tap a level to edit it here; tap a choice to change it.')),
       ev.presets.length ? h('p', null, h('small', null, 'Companion preset levels: ' + presetText(ev))) : null,
       b.levels.length ? h('div', { class: 'tw' }, h('table', { class: 'striped compact overview' },
-        h('thead', null, h('tr', null, h('th', null, 'Lvl'), h('th', null, 'Class'), h('th', null, 'Choices'), h('th', { class: 'num' }, 'Flags'))), h('tbody', null, rows))) : h('p', null, 'No levels yet.')),
+        h('thead', null, h('tr', null, h('th', null, 'Lvl'), h('th', null, 'Class'), h('th', null, 'Choices'), h('th', { class: 'num' }, 'Flags'))),
+        h('tbody', null, rows.filter((r, i) => b.levels[i] && b.levels[i].kind !== 'mythic'),
+          b.levels.some(L => L.kind === 'mythic') ? h('tr', { class: 'secrow' }, h('th', { colspan: 4 }, 'Mythic path')) : null,
+          rows.filter((r, i) => b.levels[i] && b.levels[i].kind === 'mythic')))) : h('p', null, 'No levels yet.'),
+      h('p', { class: 'btns' }, btn('+ Mythic rank', () => { mythicUp(); app.editOpen = entry().build.levels.length - 1; }, 'outline secondary'))),
     spellBoard(x, ev),
     ev.pets.length ? card('Pets', ev.pets.map(p => { const pt = T.pets.find(q => q.type === p.type); return h('p', null, h('strong', null, p.name), h('small', null, ' level ' + p.level + (pt ? ' · HP ' + pt.hp.total + ' · BAB ' + sign(pt.bab) + ' · ' + W.ABILITIES.map(a => ABIL_SHORT[a] + ' ' + pt.abilities[a].permanent).join(' ') : '')),
       ' ', btn('Edit pet levels', () => go('build', 'pets'), 'outline secondary pm')); })) : null,
@@ -9055,12 +9088,12 @@ function getCoverage(members) {
 function partyBar() {
   const p = activeParty();
   return h('div', { class: 'bhead' },
-    app.parties.length ? field('Party', select('party-pick', app.parties.map(q => ({ value: q.id, label: q.name + ' (' + q.members.length + ')' })), p ? p.id : '', v => { app.party = v; saveAll(); render(); })) : h('strong', null, 'No party yet'),
+    app.parties.length ? field('Party', select('party-pick', app.parties.map(q => ({ value: q.id, label: q.name + ' (' + partyMembers(q).length + ')' })), p ? p.id : '', v => { app.party = v; saveAll(); render(); })) : h('strong', null, 'No party yet'),
     h('div', { class: 'btns' },
       btn('New party', () => { const q = { id: newId('p'), name: 'Party ' + (app.parties.length + 1), members: [], buffPlan: null }; app.parties.push(q); app.party = q.id; saveAll(); render(); }, ''),
       p ? btn('Rename', () => renameDialog('Rename party', p.name, v => { p.name = v; saveAll(); render(); })) : null,
       p ? btn('Delete party', () => dialog('Delete party', h('p', null, 'Delete the party “' + p.name + '”? Its builds stay; only the grouping goes.'),
-        [btn('Delete', () => { app.parties = app.parties.filter(q => q !== p); app.party = null; saveAll(); closeDialog(); render(); }, 'contrast'), btn('Cancel', closeDialog)])) : null));
+        [btn('Delete', () => { app.parties = app.parties.filter(q => q !== p); Sync.forget('p', p.id); app.party = null; saveAll(); closeDialog(); render(); }, 'contrast'), btn('Cancel', closeDialog)])) : null));
 }
 VIEWS.party = function () {
   const p = activeParty(), members = partyMembers(p);
@@ -9184,7 +9217,7 @@ function basicMatrix(members, evsM) {
 // =============================================================================================
 // Context view (story 4): one dense board for the party (or every build), with filters
 // =============================================================================================
-const CTX_SECTIONS = [['skills', 'Skills'], ['camp', 'Camping'], ['coverage', 'Coverage'], ['stats', 'Stats'], ['spells', 'Spellbooks'], ['pets', 'Pets'], ['timeline', 'Timeline'], ['flags', 'Flags']];
+const CTX_SECTIONS = [['skills', 'Skills'], ['camp', 'Camping']];
 // Context > Skills: characters (rows) against skills (columns). Shade: the party's best (or within 2 of it), trained
 // (ranks in it), untrained. The last row names who covers each skill; a skill nobody has ranks in is a gap.
 const SKILL_ABBR = { SkillAthletics: 'Ath', SkillMobility: 'Mob', SkillThievery: 'Tri', SkillStealth: 'Ste', SkillKnowledgeArcana: 'Arc',
@@ -9195,7 +9228,7 @@ function skillGridCard(members, evsM, whoTh) {
   const cell = (k, s, j) => { const v = sk(k, s), top = v.ranks > 0 && v.total >= best[j] - 2;
     return h('td', { class: 'num sg ' + (v.ranks > 0 && v.total === best[j] ? 'sg-best' : top ? 'sg-top' : v.ranks > 0 ? 'sg-tr' : 'sg-no'),
       title: (members[k].build.name || '') + ' · ' + statName(s) + ' ' + sign(v.total) + ' (' + v.ranks + ' ranks' + (v.classSkill ? ', class skill' : '') + ')' }, sign(v.total)); };
-  const who = S.map((s, j) => members.map((m, k) => k).filter(k => sk(k, s).ranks > 0 && sk(k, s).total === best[j]).map(k => members[k].build.name || '?'));
+  const who = S.map((s, j) => members.map((m, k) => k).filter(k => sk(k, s).ranks > 0 && sk(k, s).total === best[j]).map(k => tagless(members[k].build.name || '?')));
   const gaps = S.filter((s, j) => !who[j].length);
   return card('Skill coverage', h('div', { class: 'tw' }, h('table', { class: 'compact skillgrid' },
     h('thead', null, h('tr', null, h('th', null, 'Skill'), members.map(whoTh), h('th', { class: 'covh' }, 'Covered by'))),
@@ -9251,11 +9284,11 @@ function campCard(members, evsM, whoTh, setCtx) {
   const pct = c => h('span', { class: c >= 95 ? 'okc' : c >= 60 ? '' : c >= 30 ? 'warn' : 'bad' }, c + '%');
   const rows = CAMP_ROLES.map((r, i) => {
     const k = pick[i], d = dc(r), b = k >= 0 ? bonus(k, r) + (help[i] >= 0 ? 2 : 0) : null;
-    const opts = [{ value: '', label: k >= 0 && !pinned[i] ? 'Auto: ' + (members[k].build.name || '?') : pinned[i] ? 'Auto' : 'Auto: nobody free' }].concat(members.map((m, j) => ({ value: m.id, label: (m.build.name || '?') + ' · ' + chance(bonus(j, r), d) + '%', disabled: !allowed(j, r) })));
+    const opts = [{ value: '', label: k >= 0 && !pinned[i] ? 'Auto: ' + (tagless(members[k].build.name || '?')) : pinned[i] ? 'Auto' : 'Auto: nobody free' }].concat(members.map((m, j) => ({ value: m.id, label: tagless(m.build.name || '?') + ' · ' + chance(bonus(j, r), d) + '%', disabled: !allowed(j, r) })));
     return h('tr', null,
       h('td', null, h('strong', null, r.name), h('br'), h('small', { class: 'muted' }, r.skills.map(statName).join(' or ') + ' · DC ' + d)),
       h('td', { class: 'campwho' }, select('camp-pin-' + r.id, opts, pinned[i] ? pin[r.id] : '', v => save(c => { c.pin = Object.assign({}, c.pin || {}); if (v) c.pin[r.id] = v; else delete c.pin[r.id]; })),
-        help[i] >= 0 ? h('small', { class: 'muted' }, '+2 helper: ' + (members[help[i]].build.name || '?')) : null),
+        help[i] >= 0 ? h('small', { class: 'muted' }, '+2 helper: ' + tagless(members[help[i]].build.name || '?')) : null),
       h('td', { class: 'num' }, k >= 0 ? [h('strong', null, pct(chance(b, d))), h('br'), h('small', { class: 'muted' }, sign(b))] : h('small', { class: 'bad', title: n < R ? n + ' characters for ' + R + ' jobs: pick someone here to move them' : '' }, r.caster && !members.some((m, j) => ok(j, r)) ? 'no caster' : n < R ? 'nobody free' : 'nobody')));
   });
   // who may take each job: untick to keep a character off it
@@ -9278,8 +9311,8 @@ function campCard(members, evsM, whoTh, setCtx) {
 }
 VIEWS.context = function () {
   const p = activeParty();
-  let members = p && p.members.length ? partyMembers(p) : app.builds.slice();
-  const scope = p && p.members.length ? 'party “' + p.name + '”' : 'all builds';
+  let members = p && partyMembers(p).length ? partyMembers(p) : app.builds.slice();
+  const scope = p && partyMembers(p).length ? 'party “' + p.name + '”' : 'all builds';
   const hiddenChars = new Set(app.ctx.chars), tab = CTX_SECTIONS.some(t => t[0] === app.ctx.tab) ? app.ctx.tab : 'skills', hide = { has: k => k !== tab };
   const setCtx = () => { store.set('ctx', app.ctx); render(); };
   const filters = h('div', { class: 'ctx-filters' },
@@ -9287,7 +9320,7 @@ VIEWS.context = function () {
       onclick: () => { app.ctx.tab = k; setCtx(); } }, l))),
     h('div', { class: 'chars' }, members.map((m, k) => h('label', { class: 'who', style: '--who: var(--s' + (k % 8 + 1) + ')' },
       ctl('input', { type: 'checkbox', id: 'ctx-char-' + m.id, checked: !hiddenChars.has(m.id) }, (e, el) => { app.ctx.chars = el.checked ? app.ctx.chars.filter(y => y !== m.id) : app.ctx.chars.concat(m.id); setCtx(); }),
-      m.build.name || '(unnamed)'))));
+      tagless(m.build.name || '(unnamed)')))));
   const color = new Map(members.map((m, k) => [m.id, 'var(--s' + (k % 8 + 1) + ')']));
   members = members.filter(m => !hiddenChars.has(m.id));
   const failed = members.filter(m => failedEval.has(m.id));
@@ -9297,7 +9330,7 @@ VIEWS.context = function () {
   if (failed.length) out.push(card(null, h('p', { class: 'bad' }, 'The engine could not check ' + failed.map(m => m.build.name || '(unnamed)').join(', ') + '; left out here. Open it in Build to see the error.')));
   if (!members.length) { out.push(card(null, h('p', null, 'No builds to show.'))); return out; }
   if (!evsM.every(Boolean)) { out.push(card(null, h('p', null, 'Checking builds…'))); return out; }
-  const whoTh = m => h('th', { class: 'who', style: '--who: ' + color.get(m.id) }, h('button', { type: 'button', class: 'linkish', onclick: () => { app.active = m.id; saveAll(); go('edit'); } }, m.build.name || '(unnamed)'));
+  const whoTh = m => h('th', { class: 'who', style: '--who: ' + color.get(m.id) }, h('button', { type: 'button', class: 'linkish', onclick: () => { app.active = m.id; saveAll(); go('edit'); }, title: m.build.name || '' }, tagless(m.build.name || '(unnamed)')));
   if (!hide.has('timeline')) {
     const maxN = Math.max(...evsM.map(e => e.steps.length));
     const abbr = S => S.clsName ? S.clsName.replace(/[^A-Za-z]/g, '').slice(0, 3) : '?';
@@ -9381,8 +9414,9 @@ function solverPlan(plan, ids) {
   }) };
 }
 function savePlan(p, fn) { fn(buffPlanOf(p)); saveAll(); scheduleRender(); }
-function buffData(members, plan) {
+function buffData(members, plan, pets) {
   const builds = members.map(m => m.build), ids = members.map(m => m.id), names = members.map(m => m.build.name || '(unnamed)');
+  pets = pets || []; const petArg = pets.map(t => ({ owner: members.findIndex(m => m.id === t.owner), name: t.build.name }));
   if (!builds.length) return { builds, ids, names };
   const extra = [...new Set(((plan && plan.wants) || []).map(w => w.spell))].sort();
   const ck = JSON.stringify([builds, plan.atLevel, buffUi.castable, extra]);
@@ -9396,11 +9430,11 @@ function buffData(members, plan) {
       scheduleRender();
     }, e => { if (buffUi.cat === c) { c.error = String(e.message || e); c.loading = false; scheduleRender(); } });
   }
-  const sp = solverPlan(plan, ids), sk = JSON.stringify([builds, sp]);
+  const sp = solverPlan(plan, ids.concat(pets.map(t => t.id))), sk = JSON.stringify([builds, sp, petArg]);
   if (!buffUi.sol || buffUi.sol.key !== sk) {
     const s = buffUi.sol = { key: sk, data: buffUi.sol && buffUi.sol.data, loading: true, plan: sp };
     const t0 = performance.now();
-    call('spellSolve', { builds, ids, names, plan: sp }).then(d => {
+    call('spellSolve', { builds, ids, names, plan: sp, pets: petArg }).then(d => {
       if (buffUi.sol !== s) return;
       s.data = d; s.loading = false; s.ms = performance.now() - t0;
       Object.assign(app.names, d.names);
@@ -9414,9 +9448,9 @@ VIEWS.buffs = function () {
   const out = [];
   if (!app.features.spellPlan) return card('Buff board', h('p', null, 'The spell planner is not in this build of the page.'));
   const p = activeParty();
-  const partyPick = app.parties.length > 1 ? select('buff-party', app.parties.map(q => ({ value: q.id, label: q.name + ' (' + q.members.length + ')' })), p && p.id,
+  const partyPick = app.parties.length > 1 ? select('buff-party', app.parties.map(q => ({ value: q.id, label: q.name + ' (' + partyMembers(q).length + ')' })), p && p.id,
     v => { app.party = v; saveAll(); render(); }) : null;
-  if (!p || !p.members.length) {
+  if (!p || !partyMembers(p).length) {
     return card('Buff board', partyPick, h('p', null, p ? 'This party has no members yet.' : 'No party yet.'),
       h('p', null, h('small', null, 'The buff board plans buffs for a party: make one in the Party view and add builds to it.')),
       h('p', { class: 'btns' }, btn('Open Party', () => go('party'), '')));
@@ -9424,8 +9458,12 @@ VIEWS.buffs = function () {
   const members = partyMembers(p), plan = buffPlanOf(p);
   out.push(mixedRulesNote(members));
   members.forEach(m => evOf(m)); // warm the worker's run cache (the solver reuses those runs)
-  const D = buffData(members, plan), sol = D.sol && D.sol.data, cat = D.cat && D.cat.data;
-  const short = members.map(m => shortName(m.build.name || '?'));
+  // pets take buffs too: extra target columns after the characters (they never cast)
+  const pets = members.flatMap(m => { const e = evs.get(m.id); return ((e && e.ev.pets) || []).filter(pt => !pt.lost).map(pt => ({ id: m.id + '~pet~' + pt.type, pet: true, owner: m.id,
+    build: { name: pt.name + ' (' + shortName(m.build.name || '?') + ')' }, petName: pt.name })); });
+  const targets = members.concat(pets);
+  const D = buffData(members, plan, pets), sol = D.sol && D.sol.data, cat = D.cat && D.cat.data;
+  const short = members.map(m => shortName(m.build.name || '?')).concat(pets.map(t => t.petName));
   const maxLv = Math.max(1, ...members.map(m => { const ev = evs.get(m.id); return ev ? ev.ev.final.charLevel : 20; }));
   const lvOpts = [{ value: 'final', label: 'Final (every level)' }].concat(Array.from({ length: maxLv }, (_, k) => ({ value: String(k + 1), label: 'Character level ' + (k + 1) })));
   const status = D.sol && D.sol.loading ? 'Solving…' : D.sol && D.sol.error ? 'Solver error: ' + D.sol.error.split('\n')[0]
@@ -9442,11 +9480,13 @@ VIEWS.buffs = function () {
       'Full-list casters (cleric, druid…) cost nothing; wizards and other book learners use their level-up picks or a scroll; a sorcerer’s or oracle’s known picks are spent last.'))));
   if (buffUi.bitlOpen) out.push(bitlCard(p, members));
   if (sol) out.push(capacityCard(sol, members, short));
-  if (sol && sol.unmet.length) out.push(unmetCard(sol, members, plan));
-  out.push(buffGrid(p, plan, members, short, cat, sol, D));
+  if (sol && sol.unmet.length) out.push(unmetCard(sol, targets, plan));
+  out.push(buffGrid(p, plan, targets, short, cat, sol, D));
   return out;
 };
-const shortName = s => s.length > 10 ? s.split(/\s+/)[0].slice(0, 10) : s;
+// a shared tag the user puts on a team's builds ("L40 - ") says nothing inside that team's tables
+const tagless = s => String(s).replace(/^\s*L\d+\s*[-–:·]\s*/i, '') || String(s);
+const shortName = s => { s = String(s).replace(/^\s*L\d+\s*[-–:·]\s*/i, ''); const p = /\(([^)]+)\)\s*$/.exec(s); if (p) return p[1]; return s.length > 14 ? s.split(/\s+/).slice(0, 2).join(' ') : s; };
 
 // capacity per caster: slots used of slots per day per spell level, and spontaneous known picks (planned / still free)
 function capacityCard(sol, members, short) {
@@ -9459,7 +9499,7 @@ function capacityCard(sol, members, short) {
       const learnN = sol.learn.filter(l => l.member === i && l.book === bk).length;
       const free = sol.freeKnown.filter(f => f.member === i && f.book === bk).reduce((t, f) => t + f.count, 0);
       rows.push(h('div', { class: 'cap-row' },
-        h('div', { class: 'cap-who' }, h('strong', null, m.build.name || short[i]), h('small', { class: 'muted' }, ' ' + nm(bk)),
+        h('div', { class: 'cap-who' }, h('strong', null, tagless(m.build.name || '') || short[i]), h('small', { class: 'muted' }, ' ' + nm(bk)),
           learnN || free ? h('small', null, ' · spell picks: ' + learnN + ' planned, ' + free + ' still free') : null),
         h('div', { class: 'cap-bars' }, lv.map(s => {
           const pct = Math.min(100, Math.round(100 * s.used / Math.max(1, s.total)));
@@ -9538,7 +9578,7 @@ function buffGrid(p, plan, members, short, cat, sol, D) {
   let grid;
   if (phone) grid = h('div', { class: 'buff-cards' }, wantedHead, body, restHead, restRows);
   else grid = h('div', { class: 'tw buff-tw' }, h('table', { class: 'compact buff-grid' },
-    h('thead', null, h('tr', null, h('th', null, 'Buff'), members.map((m, i) => h('th', { class: 'who', title: m.build.name || '' }, short[i])), h('th', null, 'All'), h('th', null, 'Caster'), h('th', null, 'Plan'))),
+    h('thead', null, h('tr', null, h('th', null, 'Buff'), members.map((m, i) => h('th', { class: 'who' + (m.pet ? ' pet' : ''), title: m.build.name || '' }, short[i])), h('th', null, 'All'), h('th', null, 'Caster'), h('th', null, 'Plan'))),
     h('tbody', null, wantedHead, body, restHead, restRows)));
   return card(null, filters, loading, grid, more);
 }
@@ -9547,7 +9587,8 @@ function wantOps(ctx, r, k) {
   const cast = new Set(r.casters.map(c => c.member));
   const self = r.target === 'self';
   const w = k != null ? ctx.plan.wants[k] : null;
-  const tset = w ? (w.targets === 'party' ? new Set(members.map(m => m.id)) : new Set(w.targets || [])) : new Set();
+  const chars = members.filter(m => !m.pet), hasPets = chars.length < members.length;
+  const tset = w ? (w.targets === 'party' ? new Set(chars.map(m => m.id)) : new Set(w.targets || [])) : new Set();
   const can = i => !self || cast.has(i);   // self-only: only members who can cast it on themselves
   const set = fn => savePlan(p, pl => {
     let kk = k != null && pl.wants[k] && pl.wants[k].spell === r.spell ? k : pl.wants.findIndex(x => x.spell === r.spell); // a plan can want one spell twice (BITL: with and without metamagic)
@@ -9557,14 +9598,14 @@ function wantOps(ctx, r, k) {
     if (x.targets !== 'party' && !(x.targets || []).length) pl.wants.splice(kk, 1); // no target left: not wanted
   });
   const toggle = i => set(x => {
-    let t = x.targets === 'party' ? members.map(m => m.id) : (x.targets || []).slice();
+    let t = x.targets === 'party' ? chars.map(m => m.id) : (x.targets || []).slice();
     const id = members[i].id;
     t = t.includes(id) ? t.filter(y => y !== id) : t.concat(id);
-    x.targets = t.length === members.length && !self ? 'party' : members.map(m => m.id).filter(y => t.includes(y));
+    x.targets = !self && t.length === chars.length && chars.every(m => t.includes(m.id)) ? 'party' : members.map(m => m.id).filter(y => t.includes(y));
   });
   const all = () => set(x => {
     const allOn = members.every((m, i) => !can(i) || tset.has(m.id));
-    x.targets = allOn ? [] : self ? members.filter((m, i) => can(i)).map(m => m.id) : 'party';
+    x.targets = allOn ? [] : self || hasPets ? members.filter((m, i) => can(i)).map(m => m.id) : 'party';
   });
   return { w, tset, can, toggle, all, set, cast, self };
 }
@@ -9583,7 +9624,7 @@ function planCell(ctx, k) {
   return parts.length ? parts : h('small', { class: 'muted' }, '—');
 }
 function casterSelect(ctx, r, k, o) {
-  const opts = [{ value: '', label: 'Auto' }].concat(ctx.members.map((m, i) => ({ value: m.id, label: ctx.short[i], disabled: !o.cast.has(i) })));
+  const opts = [{ value: '', label: 'Auto' }].concat(ctx.members.map((m, i) => m.pet ? null : { value: m.id, label: ctx.short[i], disabled: !o.cast.has(i) }).filter(Boolean));
   return select('buff-caster-' + (k != null ? 'w' + k : r.spell), opts, o.w && o.w.caster || '', v => o.set(x => { if (v) x.caster = v; else delete x.caster; if (!x.targets || (x.targets !== 'party' && !x.targets.length)) x.targets = o.self && v ? [v] : 'party'; }),
     { 'aria-label': 'Caster of ' + r.name, class: 'buff-caster', disabled: (!o.w && !o.cast.size) || null });
 }
@@ -9615,7 +9656,7 @@ function buffTableRow(ctx, r, k) {
     ctx.members.map((m, i) => h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg', 'aria-pressed': String(o.tset.has(m.id)), disabled: !o.can(i) || null,
       title: !o.can(i) ? r.name + ' is self-only and ' + (m.build.name || '') + ' cannot cast it' : (o.tset.has(m.id) ? 'Remove ' : 'Give to ') + (m.build.name || ''),
       'aria-label': r.name + ' on ' + (m.build.name || ''), onclick: () => o.toggle(i) }, o.tset.has(m.id) ? '✓' : ''))),
-    h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg all', 'aria-pressed': String(!!o.w && o.w.targets === 'party'), 'aria-label': r.name + ' on everyone', onclick: o.all }, 'All')),
+    h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg all', 'aria-pressed': String(!!o.w && ctx.members.every((m, i) => !o.can(i) || o.tset.has(m.id))), 'aria-label': r.name + ' on everyone', onclick: o.all }, 'All')),
     h('td', null, casterSelect(ctx, r, k, o)),
     h('td', { class: 'plan' }, planCell(ctx, k)));
 }
@@ -9733,7 +9774,7 @@ VIEWS.builds = function () {
         btn('Rename', () => renameDialog('Rename build', b.name, v => { b.name = v; saveAll(); render(); }), 'outline secondary'),
         btn('Delete', () => dialog('Delete build', h('p', null, 'Delete “' + (b.name || '(unnamed)') + '”? It is removed from this browser (and from your other devices when saving is on) and cannot be undone. Export it first if you may want it back.'),
           [btn('Delete', () => {
-            app.builds = app.builds.filter(y => y !== x);
+            app.builds = app.builds.filter(y => y !== x); Sync.forget('b', x.id);
             for (const q of app.parties) q.members = q.members.filter(id => id !== x.id);
             if (app.active === x.id) app.active = app.builds.length ? app.builds[0].id : null;
             saveAll(); closeDialog(); render();
@@ -9970,7 +10011,6 @@ noSave($('#build-pick'), e => { if (e.type !== 'change') return; app.active = e.
   const arr = (k, d) => { const v = store.get(k, d); return Array.isArray(v) ? v : d; };
   app.builds = arr('builds', []).filter(y => y && y.id && y.build);
   app.parties = arr('parties', []).filter(p => p && p.id && Array.isArray(p.members));
-  for (const p of app.parties) p.members = p.members.filter(id => app.builds.some(y => y.id === id));
   app.active = store.get('active', null);
   if (!app.builds.some(y => y.id === app.active)) app.active = app.builds.length ? app.builds[0].id : null;
   app.party = store.get('party', null);
