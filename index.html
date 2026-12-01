@@ -2881,6 +2881,7 @@ table.overview td:nth-child(2){white-space:nowrap}
     { key: 'toyboxCap40', label: 'ToyBox: Party Level Cap 40 (continuous growth after 20)', group: 'ToyBox' },
     { key: 'toyboxCap24', label: 'ToyBox: Party Level Cap 24 (exponential)', group: 'ToyBox' },
     { key: 'uncappedCasterLevel', label: 'ToyBox: Uncapped caster level', group: 'ToyBox' },
+    { key: 'arcanistSlots', label: 'ToyBox: Arcanist prepares as many different spells as it has slots (spell slot multiplier; buff board only)', group: 'ToyBox' },
     { key: 'ignoreAlignment', label: 'ToyBox: Ignore alignment requirements (classes, archetypes, feats)', group: 'ToyBox' },
     { key: 'multiArchetype', label: 'ToyBox: Allow multiple archetypes for one class', group: 'ToyBox' },
     { key: 'fullHitDie', label: 'ToyBox: Full hit die every level', group: 'ToyBox' },
@@ -6781,7 +6782,7 @@ table.overview td:nth-child(2){white-space:nowrap}
  *    a cast uses a slot of exactly its spell level plus its metamagic cost (no free upcasting; Heighten may go higher).
  *    Common slots = E.totals perDay. A spell only on a non-mythic special list (domain, spirit, school) goes only in the special
  *    ("favorite") slot: one per spell level. Opposition-school spells cost 2 slots. Arcanist: at most SpellSlots-table distinct spells
- *    prepared per level (casts come from perDay).
+ *    prepared per level (casts come from perDay), unless rule arcanistSlots (ToyBox slot multiplier) lifts the cap.
  *  - known picks: the free known slots of each level-up come from the engine run (state.spellSel levelCount/extra minus what the build
  *    already picked); needed spells are scheduled earliest-deadline-first into the earliest free slot of their exact spell level
  *    (SpellsPerLevel 'extra' picks of learners take any level up to their max, used when no exact slot is left).
@@ -6889,7 +6890,8 @@ table.overview td:nth-child(2){white-space:nowrap}
         const opp = new Set((tb.oppositionSchools || []).filter(x => !(tb.ignoredOppositionSchools || []).includes(x)));
         // C#: GetSpellSlotsCount — Arcanist prepares from the SpellSlots table (distinct spells, Memorize :591195)
         let arc = null;
-        if (r.IsArcanist && db.id(r.m_SpellSlots) != null) {
+        // ToyBox spell slot multiplier (rule arcanistSlots, the member's own rules or the party's): no distinct-spell cap, like a wizard
+        if (r.IsArcanist && !((m.build.rules || {}).arcanistSlots || E.rules.arcanistSlots) && db.id(r.m_SpellSlots) != null) {
           const L = (db.r(db.id(r.m_SpellSlots)) || {}).Levels || [], e = L[Math.min(tb.casterLevel, L.length - 1)] || {};
           arc = (e.Count || []).slice(0, 11);
         }
@@ -9102,7 +9104,9 @@ function partyMembers(p) { return p ? p.members.map(id => entry(id)).filter(Bool
 // a party plays in one game, so party views (coverage, buff board) evaluate every member with the first member's rules
 function mixedRulesNote(members) {
   if (members.length < 2) return null;
-  const k0 = JSON.stringify(members[0].build.rules || {}), odd = members.filter(m => JSON.stringify(m.build.rules || {}) !== k0);
+  // arcanistSlots is read per member (spell plan), so it may differ
+  const key = m => { const r = Object.assign({}, m.build.rules || {}); delete r.arcanistSlots; return JSON.stringify(r); };
+  const k0 = key(members[0]), odd = members.filter(m => key(m) !== k0);
   if (!odd.length) return null;
   return h('p', { class: 'warn' }, h('small', null, 'Party members use different rule sets. A party plays in one game, so this view uses the rules of ' +
     (members[0].build.name || 'the first member') + ' (' + ruleSummary(members[0].build) + ') for everyone; ' + odd.map(m => m.build.name || '(unnamed)').join(', ') +
@@ -9138,8 +9142,36 @@ VIEWS.party = function () {
       v => { if (v) { p.members.push(v); saveAll(); render(); } }), btn('New build in this party', () => { const id = addBuild(freshBuild(), true); p.members.push(id); saveAll(); go('build', 'char'); }, 'secondary')) :
       h('p', { class: 'btns' }, btn('New build in this party', () => { const id = addBuild(freshBuild(), true); p.members.push(id); saveAll(); go('build', 'char'); }, 'secondary'))));
   out.push(mixedRulesNote(members));
+  out.push(teamworkCard(members));
   return out;
 };
+// teamwork feats (game group TeamworkFeat) by member and pet: each works only with an ally who has it too (Solo Tactics
+// counts every ally as having it)
+const TEAMWORK = ['Allied Spellcaster', 'Back to Back', 'Coordinated Defense', 'Coordinated Maneuvers', 'Outflank', 'Precise Strike', 'Seize the Moment',
+  'Shake It Off', 'Shield Wall', 'Shielded Caster', 'Spell Chain', 'Tandem Trip', 'Volley Fire'];
+function teamworkCard(members) {
+  if (!members.length) return null;
+  const evs = members.map(m => evOf(m));
+  if (!evs.every(Boolean)) return card('Teamwork feats', h('p', null, h('small', null, 'Checking builds…')));
+  const cols = [];
+  members.forEach((m, k) => {
+    const ev = evs[k], have = new Set();
+    ev.steps.forEach(S => { S.gained.forEach(g => have.add(g.name)); S.selections.forEach(s => { if (s.picked) have.add(s.picked.name); }); });
+    cols.push({ name: shortName(m.build.name || '?'), k, have });
+    for (const pt of ev.final.pets || []) if (!pt.lost) cols.push({ name: pt.name, k, pet: true, have: new Set(pt.feats || []) });
+  });
+  const rows = TEAMWORK.filter(f => cols.some(c => c.have.has(f)));
+  const solo = cols.filter(c => c.have.has('Solo Tactics')).map(c => c.name);
+  if (!rows.length) return card('Teamwork feats', h('p', null, h('small', null, 'Nobody in the party has a teamwork feat.')));
+  const head = h('thead', null, h('tr', null, h('th', null, 'Feat'), cols.map(c => h('th', { class: 'num who' + (c.pet ? ' pet' : ''), style: '--who: var(--s' + (c.k % 8 + 1) + ')' }, c.name)), h('th', null, 'Works?')));
+  const body = h('tbody', null, rows.map(f => {
+    const n = cols.filter(c => c.have.has(f)).length;
+    return h('tr', null, h('th', null, f), cols.map(c => h('td', { class: 'num' }, c.have.has(f) ? h('span', { class: 'okc' }, '✓') : '')),
+      h('td', null, n >= 2 ? h('small', { class: 'okc' }, n + ' share it') : solo.length ? h('small', { class: 'warn' }, 'only with Solo Tactics') : h('small', { class: 'bad' }, 'nobody to pair with')));
+  }));
+  return card('Teamwork feats', h('div', { class: 'tw' }, h('table', { class: 'striped compact teamwork' }, head, body)),
+    h('small', { class: 'muted' }, 'A teamwork feat works only when an ally (next to you, for most) has it too.' + (solo.length ? ' Solo Tactics (' + solo.join(', ') + ') counts every ally as having it.' : '')));
+}
 // =============================================================================================
 // Context view (story 4): one dense board for the party (or every build), with filters
 // =============================================================================================
