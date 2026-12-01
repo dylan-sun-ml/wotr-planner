@@ -152,6 +152,40 @@ dialog{width:min(40rem,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);paddin
 :where(dialog>article){margin:0}
 dialog::backdrop{background:rgba(8,9,10,.6)}
 /* lifeos:css:end */
+/* planner:theme:start — the planner's own look (the user asked for a clean, Minimal-UI-like style, 2026-12-01).
+   It overrides the lifeos colour names and a few components; page CSS still uses only var(--…). */
+:root{color-scheme:light;
+--bg:#f9fafb;--surface:#fff;--panel:#f4f6f8;--raised:#f4f6f8;--line:rgba(145,158,171,.24);--line-soft:rgba(145,158,171,.14);
+--ink:#1c252e;--ink-strong:#1c252e;--ink-2:#454f5b;--mute:#637381;
+--accent:#00a76f;--accent-hover:#007867;--accent-bg:rgba(0,167,111,.12);--focus:rgba(0,167,111,.28);--on-accent:#fff;
+--secondary:rgba(145,158,171,.16);--secondary-hover:rgba(145,158,171,.3);--contrast:#1c252e;--on-contrast:#fff;
+--form-bg:#fff;--form-line:rgba(145,158,171,.36);--form-ink:#1c252e;--code-bg:#f4f6f8;--code-ink:#454f5b;
+--stripe:rgba(145,158,171,.05);--mark:#fff1d6;--mark-ink:#1c252e;--switch:#c4cdd5;--track:#dfe3e8;
+--ok:#118d57;--warn:#b76e00;--bad:#b71d18;--violet:#5119b7;
+--shadow:0 0 2px 0 rgba(145,158,171,.2),0 12px 24px -4px rgba(145,158,171,.12);
+--r:.5rem;--rc:1rem;--sans:"Public Sans",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+:root[data-theme=dark]{color-scheme:dark;
+--bg:#141a21;--surface:#1c252e;--panel:#212b36;--raised:#28323d;--line:rgba(145,158,171,.2);--line-soft:rgba(145,158,171,.12);
+--ink:#dfe3e8;--ink-strong:#fff;--ink-2:#c4cdd5;--mute:#919eab;
+--accent:#00a76f;--accent-hover:#00b87c;--accent-bg:rgba(0,167,111,.16);--focus:rgba(0,167,111,.4);--on-accent:#fff;
+--secondary:rgba(145,158,171,.16);--secondary-hover:rgba(145,158,171,.3);--contrast:#fff;--on-contrast:#1c252e;
+--form-bg:#1c252e;--form-line:rgba(145,158,171,.28);--form-ink:#fff;--code-bg:#212b36;--code-ink:#c4cdd5;
+--stripe:rgba(145,158,171,.04);--mark:#4f3b00;--mark-ink:#fff;--switch:#454f5b;--track:#28323d;
+--ok:#5be49b;--warn:#ffd666;--bad:#ffac82;--violet:#c684ff;
+--s1:#7aa7d9;--s2:#6fbf8e;--s3:#d9a35b;--s4:#e07a72;--s5:#a99ae0;--s6:#5fbfc4;--s7:#d983a8;--s8:#a0a1a8;
+--shadow:0 0 2px 0 rgba(0,0,0,.2),0 12px 24px -4px rgba(0,0,0,.12)}
+@media (prefers-color-scheme:dark){:root:not([data-theme]){color-scheme:dark;
+--bg:#141a21;--surface:#1c252e;--panel:#212b36;--raised:#28323d;--line:rgba(145,158,171,.2);--line-soft:rgba(145,158,171,.12);
+--ink:#dfe3e8;--ink-strong:#fff;--ink-2:#c4cdd5;--mute:#919eab;
+--accent:#00a76f;--accent-hover:#00b87c;--accent-bg:rgba(0,167,111,.16);--focus:rgba(0,167,111,.4);--on-accent:#fff;
+--secondary:rgba(145,158,171,.16);--secondary-hover:rgba(145,158,171,.3);--contrast:#fff;--on-contrast:#1c252e;
+--form-bg:#1c252e;--form-line:rgba(145,158,171,.28);--form-ink:#fff;--code-bg:#212b36;--code-ink:#c4cdd5;
+--stripe:rgba(145,158,171,.04);--mark:#4f3b00;--mark-ink:#fff;--switch:#454f5b;--track:#28323d;
+--ok:#5be49b;--warn:#ffd666;--bad:#ffac82;--violet:#c684ff;
+--s1:#7aa7d9;--s2:#6fbf8e;--s3:#d9a35b;--s4:#e07a72;--s5:#a99ae0;--s6:#5fbfc4;--s7:#d983a8;--s8:#a0a1a8;
+--shadow:0 0 2px 0 rgba(0,0,0,.2),0 12px 24px -4px rgba(0,0,0,.12)}}
+dialog::backdrop{background:rgba(20,26,33,.6)}
+/* planner:theme:end */
 
 /* PAGE STYLES: layout only. Pico already styles text, tables, buttons and inputs. */
 /* .app wraps the whole page. Put layout rules here, never on body: HTML Reader overrides body styles. */
@@ -444,6 +478,60 @@ table.skillgrid td.sg{min-width:2.6rem}
 table.skillgrid tfoot td,table.skillgrid tfoot th{border-top:2px solid var(--line)}
 .camp-in{grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.5rem}
 span.sg{padding:0 .3rem}
+
+/* ---- Minimal-style components (colours from the planner:theme block) ---- */
+body{background:var(--bg);font-family:var(--sans)}
+.card{border-radius:var(--rc,1rem);padding:1rem 1.25rem;margin-bottom:1rem}
+.card-title{font-size:1.0625rem;font-weight:700;margin-bottom:.75rem}
+h1,h2,h3,h4{font-weight:700}
+:where(button,[role=button]){border-radius:var(--r);font-weight:600}
+:where(button,[role=button]).secondary{background:var(--secondary);border-color:transparent;color:var(--ink)}
+:where(button,[role=button]).secondary:hover{background:var(--secondary-hover);border-color:transparent;color:var(--ink)}
+:where(button,[role=button]).outline.secondary{background:transparent;border-color:var(--line);color:var(--ink)}
+:where(button,[role=button]).outline.secondary:hover{background:var(--secondary);color:var(--ink)}
+:where(button,[role=button]).outline{border-color:var(--form-line)}
+:where(input:not([type=checkbox],[type=radio],[type=range]),select,textarea){border-radius:var(--r)}
+:where(input,select,textarea):focus{border-color:var(--ink);box-shadow:none}
+table th{color:var(--mute);font-weight:600}
+:where(thead) th{background:var(--panel);border-bottom:0}
+:where(thead) th:first-child{border-radius:var(--r) 0 0 var(--r)}:where(thead) th:last-child{border-radius:0 var(--r) var(--r) 0}
+th,td{border-bottom:1px dashed var(--line)}
+:where(table.striped tbody tr:nth-child(odd)) td{background:transparent}
+:where(table tbody tr):hover td{background:var(--stripe)}
+/* top bar: soft pills */
+.top{padding:.6rem 0;margin-bottom:.75rem;border-bottom:1px dashed var(--line)}
+.top h1{font-size:1.05rem;font-weight:800}
+.views [role=group]{gap:.25rem;background:var(--panel);padding:.2rem;border-radius:calc(var(--r) + .2rem)}
+.views [role=group]>*{border-radius:var(--r)!important;margin:0!important;border-color:transparent;background:transparent;color:var(--mute)}
+.views [role=group]>*:hover{background:var(--surface);color:var(--ink)}
+.views [role=group] [aria-current=page],.views [role=group] [aria-pressed=true]{background:var(--surface);color:var(--ink);border-color:transparent;box-shadow:var(--shadow)}
+.views .more-views button{color:var(--mute);background:transparent}
+.views .more-views button[aria-current=page]{color:var(--ink);background:var(--panel)}
+@media (max-width:767px){
+  .card{padding:.875rem 1rem;margin-bottom:.75rem}
+  .bottombar{background:var(--surface);box-shadow:var(--shadow);border-top:0}
+  #bottombar button{background:transparent;color:var(--mute);border-color:transparent}
+  #bottombar button[aria-current=page]{background:var(--accent-bg);color:var(--accent)}
+}
+/* segmented groups and filter chips: soft, rounded */
+#main [role=group]{gap:.25rem}
+#main [role=group]>*{border-radius:var(--r)!important;margin:0!important}
+#main [role=group]>.outline.secondary{border-color:var(--line)}
+#main [role=group]>[aria-pressed=true]{background:var(--accent-bg);color:var(--accent);border-color:transparent}
+.ico:not(.atlas):empty{display:none}
+/* Context tables: character names on one line (cut with … on phones) */
+.view-context th.who{white-space:nowrap;max-width:11rem;overflow:hidden;text-overflow:ellipsis}
+.view-context th.who .linkish{white-space:nowrap}
+@media (max-width:575px){.view-context th.who{max-width:6.5rem}}
+@media (max-width:575px){
+  table.camp-t thead{display:none}
+  table.camp-t,table.camp-t tbody{display:block}
+  table.camp-t tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:.15rem .75rem;padding:.5rem 0;border-bottom:1px dashed var(--line)}
+  table.camp-t td,table.camp-t th{border:0;padding:0;background:transparent;max-width:none}
+  table.camp-t td:first-child{flex-basis:100%}
+  table.camp-t td:nth-child(3)::before{content:"DC "}
+}
+.view-context table.camp-t th.who{max-width:none}
 
 </style>
 </head>
@@ -7784,7 +7872,24 @@ function requestEval(x) {
     scheduleRender();
   });
 }
-function stepSig(S) { return S ? (S.clsName || '?') + ' ' + S.classLevel + ' · ' + S.selections.filter(s => s.picked && !s.hidden).map(s => s.picked.name).join(', ') : null; }
+// a pick that is itself a selection (Sorcerer bloodline feat, Street Urchin, Combat Trick): follow it to the
+// feat finally chosen, e.g. "Improved Initiative" rather than "Bloodline Feat Selection". Names that only repeat
+// the selection or a later name are dropped ("Improved Critical › Improved Critical (Fauchard)" → the second).
+function pickText(sels, s) {
+  const one = p => p.name + (p.paramName ? ' (' + p.paramName + ')' : '');
+  const chain = []; let cur = s; const seen = new Set();
+  while (cur && cur.picked && !seen.has(cur)) {
+    seen.add(cur); chain.push({ label: cur.name, text: one(cur.picked) });
+    const f = cur.picked.feat; cur = f ? sels.find(c => !seen.has(c) && c.sel === f && c.picked) : null;
+  }
+  const low = t => t.toLowerCase();
+  const keep = chain.filter((c, i) => i === chain.length - 1 ||
+    !(low(c.text) === low(c.label) || / selection$/i.test(c.text) || chain.slice(i + 1).some(d => low(d.text).includes(low(c.text)))));
+  return keep.map(c => c.text).join(' › ');
+}
+// the picks to list for a step: a selection opened by another pick of the same step is shown through its parent
+function topPicks(sels) { return sels.filter(s => s.picked && !s.hidden && !sels.some(o => o !== s && o.picked && o.picked.feat === s.sel)); }
+function stepSig(S) { return S ? (S.clsName || '?') + ' ' + S.classLevel + ' · ' + topPicks(S.selections).map(s => pickText(S.selections, s)).join(', ') : null; }
 function rippleOf(a, b) {
   const fk = f => f.step + '|' + (f.pet || '') + '|' + f.text;
   const noise = f => f.field === 'pointBuy';           // point-buy totals change on every click; not a ripple
@@ -8279,7 +8384,7 @@ function selectionCards(sels, picks, take, pkeyOf, panelOf, clear) {
     const p = s.picked;
     const pk = pkeyOf(s);
     const el = choiceCard({ pkey: pk, label: s.name, sub: s.source && s.source !== s.name ? prettySource(s.source) + (s.index ? ' #' + (s.index + 1) : '') : (s.index ? '#' + (s.index + 1) : null),
-      value: p ? p.name + (p.paramName ? ' (' + p.paramName + ')' : '') : null, guid: p ? p.feat : null,
+      value: p ? pickText(sels, s) : null, guid: p ? p.feat : null,
       flags: fl.concat(unf), clear: () => clear(s), panel: Object.assign({ pkey: pk, map: featItem(s) }, panelOf(s)) });
     // the game phase (Build view groups cards by it) and the flags shown on the card (phase bar counts)
     el._phase = s.phase; el._sel = s; el._flags = fl.concat(unf);
@@ -8796,14 +8901,14 @@ VIEWS.edit = function () {
     const L = b.levels[i], open = app.editOpen === i;
     if (!L) return null; // a stale evaluation (a level was just removed): the new one is on its way
     const er = S.flags.filter(f => f.sev === 'error' && !f.pet).length, wa = S.flags.filter(f => f.sev === 'warn' && !f.pet).length;
-    const picks = S.selections.filter(s => s.picked && !s.hidden);
+    const picks = topPicks(S.selections);
     const tr = h('tr', { class: 'go' + (open ? ' cur' : '') },
       h('td', null, btn(stepLabel(S), () => { app.editOpen = open ? null : i; render(); }, 'outline secondary pm', { 'aria-expanded': String(open) })),
       h('td', null, icon(S.cls), ' ', S.clsName ? S.clsName + ' ' + S.classLevel : h('span', { class: 'bad' }, 'no class'),
         L.archetype && S.classLevel === 1 ? h('small', null, ' ' + [].concat(L.archetype).map(nm).join(', ')) : null),
       h('td', null, L.ability ? h('small', null, ABIL_SHORT[L.ability] + ' +1 · ') : null,
         picks.map((s, k) => [k ? ', ' : '', h('button', { type: 'button', class: 'linkish', title: s.name, onclick: () => { app.editOpen = i; app.open = x.id + '|' + i + '|sel|' + s.sel + '|' + s.index; render(); } },
-          s.picked.name + (s.picked.paramName ? ' (' + s.picked.paramName + ')' : ''))]),
+          pickText(S.selections, s))]),
         (L.spells || []).length ? h('small', null, ' · ' + L.spells.length + ' spell' + (L.spells.length > 1 ? 's' : '')) : null),
       h('td', { class: 'num' }, er ? h('span', { class: 'bad' }, er + '✗') : null, er && wa ? ' ' : null, wa ? h('span', { class: 'warn' }, wa + '!') : null, !er && !wa ? h('span', { class: 'okc' }, '✓') : null));
     return open ? [tr, h('tr', { class: 'inline-edit' }, h('td', { colspan: 4 }, h('div', { class: 'inline-step' }, stepEditor(x, ev, i))))] : tr;
@@ -9111,7 +9216,7 @@ function campCard(members, evsM, whoTh, setCtx) {
     h('tbody', null, members.map((m, k) => h('tr', null, whoTh(m), CAMP_ROLES.map((r, i) => h('td', { class: 'num' + (pick[i] === k ? ' sg-best' : '') }, ok(k, r) ? [sign(bonus(k, r)), ' ', pct(chance(bonus(k, r), dc(r)))] : h('small', { class: 'muted' }, 'not a caster')))))))));
   return card('Camping',
     h('div', { class: 'grid camp-in' }, num('cr', 'Area CR', 0, 40), num('enemy', 'Enemy Stealth', 0, 80), num('scl', 'Scroll caster level', 1, 40), num('diff', 'Difficulty DC bonus', -10, 20)),
-    h('div', { class: 'tw' }, h('table', { class: 'striped compact' },
+    h('div', { class: 'tw' }, h('table', { class: 'striped compact camp-t' },
       h('thead', null, h('tr', null, h('th', null, 'Role'), h('th', null, 'Skill'), h('th', { class: 'num' }, 'DC'), h('th', null, 'Best fit'), h('th', { class: 'num' }, 'Bonus'), h('th', { class: 'num' }, 'Chance'))),
       h('tbody', null, rows))),
     grid,
@@ -9774,7 +9879,7 @@ VIEWS.compare = function () {
   for (const n of [...new Set(ta.books.concat(tb.books).map(y => y.name))]) { const p = ta.books.find(y => y.name === n), q = tb.books.find(y => y.name === n); rows.push(row(n + ' CL', p ? String(p.casterLevel) : '—', q ? String(q.casterLevel) : '—', true)); }
   const stepText = (ev, b, i) => {
     const S = ev.steps[i]; if (!S) return '';
-    const picks = S.selections.filter(s => s.picked && !s.hidden).map(s => s.picked.name + (s.picked.paramName ? ' (' + s.picked.paramName + ')' : ''));
+    const picks = topPicks(S.selections).map(s => pickText(S.selections, s));
     if (b.levels[i].ability) picks.unshift(ABIL_SHORT[b.levels[i].ability] + ' +1');
     return [h('strong', null, stepTitle(S)), picks.length ? h('small', null, ' ' + picks.join(', ')) : null];
   };
