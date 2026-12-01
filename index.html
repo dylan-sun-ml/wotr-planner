@@ -5185,6 +5185,12 @@ ul.apply-list li{margin:.15rem 0}
       if (norm(text) === 'none') return { fid: s, sel: s };
       const b = findBook(E, text, null);
       if (b.id != null && E.db.ids(E.db.bp[s].m_AllowedSpellbooks).includes(b.id)) return { fid: s, sel: s, param: E.db.guid(b.id) };
+      // older exports wrote it as a parametrized feat: "Mythic Spellbook [guid] (Sorcerer)" or "(<book guid>)"
+      const lp = lastParen(text);
+      if (lp && cands(E, lp.head, () => true).includes(s)) {
+        const t = lp.tail.trim(), bid = /^[0-9a-fA-F]{32}$/.test(t) ? E.db.byGuid.get(t.toLowerCase()) : findBook(E, t, null).id;
+        if (bid != null && E.db.ids(E.db.bp[s].m_AllowedSpellbooks).includes(bid)) return { fid: s, sel: s, param: E.db.guid(bid) };
+      }
     }
     const one = t => { let r = find(E, t, x => union.has(x.id), [], 'feat'); return r.unknown ? find(E, t, x => FEAT_T.test(x.t), [id => union.has(id)], 'feat') : r; };
     let r = one(text);
