@@ -7570,26 +7570,31 @@ const DEFAULT_RULES = { mythicCap: 10, pointBuyTotal: 25 };
 function saveAll() { store.set('builds', app.builds); store.set('active', app.active); store.set('parties', app.parties); store.set('party', app.party); Sync.changed(); }
 
 // =============================================================================================
-// Sync: builds and parties in one secret GitHub gist, so every browser and device (web, Obsidian) sees the same set.
-// Each device keeps a gist-only GitHub token (entered by the user in Builds > Sync; kept in this browser only).
+// Sync: builds and parties in one secret GitHub gist, so every browser and device (web, phone, Obsidian) sees the same set.
+// Loading needs nothing: a secret gist can be read by anyone who knows its id, and the page knows the owner's (SYNC_GIST).
+// Saving needs a gist-only GitHub token. It is entered once on one device; that device can then store it in the gist
+// encrypted with a password (PBKDF2 + AES-GCM, file LOCK), and any other device unlocks saving with that password.
 // Merge: per build/party, the newest change wins; a delete leaves a tombstone so it is not brought back.
 // =============================================================================================
+const SYNC_GIST = 'b694024ca32f829f0d76db8b6786ce5d';
 const Sync = (() => {
-  const FILE = 'wotr-build-planner.json', DESC = 'WotR Build Planner sync (do not edit by hand)', API = 'https://api.github.com';
-  let meta = null, timer = null, busy = false, again = false;
-  const S = { status: '', error: '', last: null };
+  const FILE = 'wotr-build-planner.json', LOCK = 'wotr-build-planner-lock.json', DESC = 'WotR Build Planner sync (do not edit by hand)', API = 'https://api.github.com';
+  let meta = null, timer = null, busy = false, again = false, cache = null;
+  const S = { status: '', error: '', last: null, lock: null, loaded: false };
   const token = () => store.get('syncToken', '');
-  const gistId = () => store.get('syncGist', '');
+  const gistId = () => store.get('syncGist', '') || SYNC_GIST;
   const hash = o => { const t = JSON.stringify(o); let x = 2166136261; for (let i = 0; i < t.length; i++) { x ^= t.charCodeAt(i); x = Math.imul(x, 16777619); } return (x >>> 0).toString(36) + t.length; };
   const syncable = x => ({ id: x.id, build: x.build });
-  const loadMeta = () => { if (!meta) { meta = store.get('syncMeta', null) || { items: {}, tomb: {} }; meta.items = meta.items || {}; meta.tomb = meta.tomb || {}; } return meta; };
+  // a device's first sync: its builds count as old, so the copies on GitHub win (new builds are still sent up)
+  const loadMeta = () => { if (!meta) { meta = store.get('syncMeta', null) || { items: {}, tomb: {}, fresh: true }; meta.items = meta.items || {}; meta.tomb = meta.tomb || {}; } return meta; };
   // record which builds/parties changed since the last call (time-stamped), and deletions as tombstones
   function stamp() {
     const m = loadMeta(), now = Date.now(), seen = new Set();
-    const one = (kind, id, obj) => { const k = kind + ':' + id, h0 = hash(obj); seen.add(k); const e = m.items[k]; if (!e || e.h !== h0) m.items[k] = { h: h0, t: now }; delete m.tomb[k]; };
+    const one = (kind, id, obj) => { const k = kind + ':' + id, h0 = hash(obj); seen.add(k); const e = m.items[k]; if (!e || e.h !== h0) m.items[k] = { h: h0, t: !e && m.fresh ? 0 : now }; delete m.tomb[k]; };
     for (const x of app.builds) one('b', x.id, syncable(x).build);
     for (const p of app.parties) one('p', p.id, p);
     for (const k of Object.keys(m.items)) if (!seen.has(k)) { m.tomb[k] = now; delete m.items[k]; }
+    delete m.fresh;
     store.set('syncMeta', m);
   }
   function snapshot() {
@@ -7598,31 +7603,29 @@ const Sync = (() => {
       builds: app.builds.map(x => Object.assign(syncable(x), { t: m.items['b:' + x.id].t })),
       parties: app.parties.map(p => Object.assign({}, p, { t: m.items['p:' + p.id].t })), tomb: m.tomb };
   }
-  async function gh(path, opts) {
-    const r = await fetch(API + path, Object.assign({}, opts, { headers: Object.assign({ Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token() }, (opts || {}).headers || {}) }));
-    if (!r.ok) { const e = new Error(r.status === 401 ? 'GitHub refused the token (expired or wrong?)' : r.status === 404 ? 'sync file not found' : 'GitHub error ' + r.status); e.status = r.status; throw e; }
-    return r.status === 204 ? null : r.json();
+  async function gh(path, opts, raw) {
+    const hd = Object.assign({ Accept: 'application/vnd.github+json' }, token() ? { Authorization: 'Bearer ' + token() } : {}, (opts || {}).headers || {});
+    const r = await fetch(API + path, Object.assign({ cache: 'no-store' }, opts, { headers: hd }));
+    if (raw && r.status === 304) return r;
+    if (!r.ok) { const e = new Error(r.status === 401 ? 'GitHub refused the saved token (expired or deleted?)' : r.status === 404 ? 'sync file not found' : r.status === 403 ? 'GitHub said no (rate limit or token without gist access)' : 'GitHub error ' + r.status); e.status = r.status; throw e; }
+    return raw ? r : r.json();
   }
-  async function findGist() {
-    if (gistId()) return gistId();
-    for (let page = 1; page <= 10; page++) {
-      const list = await gh('/gists?per_page=100&page=' + page);
-      const g = list.find(x => x.files && x.files[FILE]); if (g) { store.set('syncGist', g.id); return g.id; }
-      if (list.length < 100) break;
-    }
-    return '';
-  }
+  const parse = (g, name) => { const f = g.files && g.files[name]; if (!f) return null; try { return JSON.parse(f.content); } catch (e) { return null; } };
   async function readRemote(id) {
-    const g = await gh('/gists/' + id), f = g.files && g.files[FILE];
-    if (!f) return null;
-    const text = f.truncated ? await (await fetch(f.raw_url)).text() : f.content;
-    try { return JSON.parse(text); } catch (e) { return null; }
+    const r = await gh('/gists/' + id, cache && cache.etag ? { headers: { 'If-None-Match': cache.etag } } : {}, true);
+    if (r.status === 304 && cache) return cache;
+    const g = await r.json(), f = g.files && g.files[FILE];
+    let data = null;
+    if (f) { const text = f.truncated ? await (await fetch(f.raw_url)).text() : f.content; try { data = JSON.parse(text); } catch (e) { } }
+    cache = { etag: r.headers.get('ETag'), data, lock: parse(g, LOCK) };
+    return cache;
   }
   // newest wins per item; a tombstone newer than the item removes it
   function merge(remote) {
     const m = loadMeta(); let changed = false;
     if (!remote) return false;
     for (const [k, t] of Object.entries(remote.tomb || {})) if (!m.tomb[k] || m.tomb[k] < t) m.tomb[k] = t;
+    const stripT = r => { const o = Object.assign({}, r); delete o.t; return o; };
     const apply = (kind, list, remoteList, put) => {
       for (const r of remoteList || []) {
         const k = kind + ':' + r.id, mine = m.items[k], dead = m.tomb[k];
@@ -7631,7 +7634,6 @@ const Sync = (() => {
       }
       for (const k of Object.keys(m.tomb)) if (k.startsWith(kind + ':') && !m.items[k]) { const i = list().findIndex(x => x.id === k.slice(2)); if (i >= 0) { list().splice(i, 1); changed = true; } }
     };
-    const stripT = r => { const o = Object.assign({}, r); delete o.t; return o; };
     // apply tombstones to local items older than the delete
     for (const [k, t] of Object.entries(m.tomb)) {
       const e = m.items[k]; if (e && e.t > t) { delete m.tomb[k]; continue; }
@@ -7645,43 +7647,61 @@ const Sync = (() => {
     return changed;
   }
   async function run() {
-    if (!token()) return;
+    const id = gistId(); if (!id) return;
     if (busy) { again = true; return; }
     busy = true; S.error = ''; S.status = 'syncing…'; renderSoon();
     try {
-      let id = await findGist(), remote = null;
-      if (id) { try { remote = await readRemote(id); } catch (e) { if (e.status === 404) { store.set('syncGist', ''); id = await findGist(); remote = id ? await readRemote(id) : null; } else throw e; } }
+      const remote = await readRemote(id);
+      S.lock = remote.lock; S.loaded = true;
       stamp();
-      const pulled = merge(remote);
+      const pulled = merge(remote.data);
       if (pulled) { store.set('builds', app.builds); store.set('parties', app.parties); store.set('active', app.active); stamp(); }
-      const mine = snapshot(), same = remote && hash({ b: remote.builds, p: remote.parties, t: remote.tomb }) === hash({ b: mine.builds, p: mine.parties, t: mine.tomb });
-      if (!id) { const g = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: DESC, public: false, files: { [FILE]: { content: JSON.stringify(mine) } } }) }); store.set('syncGist', g.id); }
-      else if (!same) await gh('/gists/' + id, { method: 'PATCH', body: JSON.stringify({ files: { [FILE]: { content: JSON.stringify(mine) } } }) });
-      S.last = Date.now(); S.status = 'synced'; store.set('syncLast', S.last);
+      if (token()) {
+        const mine = snapshot(), rd = remote.data;
+        const same = rd && hash({ b: rd.builds, p: rd.parties, t: rd.tomb }) === hash({ b: mine.builds, p: mine.parties, t: mine.tomb });
+        if (!same) { const r = await gh('/gists/' + id, { method: 'PATCH', body: JSON.stringify({ files: { [FILE]: { content: JSON.stringify(mine) } } }) }, true); const g = await r.json(); cache = { etag: r.headers.get('ETag'), data: mine, lock: parse(g, LOCK) }; }
+      }
+      S.last = Date.now(); S.status = token() ? 'synced' : 'loaded'; store.set('syncLast', S.last);
       if (pulled) render();
     } catch (e) { S.error = (e && e.message) || String(e); S.status = 'not synced'; }
     finally { busy = false; renderSoon(); if (again) { again = false; setTimeout(run, 500); } }
   }
+  // password lock: the token encrypted with a key derived from the password
+  const enc = new TextEncoder(), b64 = u => btoa(String.fromCharCode(...new Uint8Array(u))), unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  async function keyOf(pw, salt, iter) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
   let rq = null; const renderSoon = () => { if (app.view === 'builds' && !rq) rq = setTimeout(() => { rq = null; render(); }, 50); };
   return {
     S, token, gistId,
+    canLock: () => !!(window.crypto && crypto.subtle),
     changed() { stamp(); if (!token()) return; clearTimeout(timer); timer = setTimeout(run, 2500); },
     pull() { return run(); },
-    connect(t) { store.set('syncToken', t.trim()); store.set('syncGist', ''); return run(); },
-    // a sync link carries this device's token and gist id, so another browser connects with one tap (no new token)
-    code() { const raw = JSON.stringify({ t: token(), g: gistId() }); return 'wbp1.' + btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); },
-    link() { const base = /^https?:$/.test(location.protocol) ? location.href.split('#')[0] : 'https://dylan-sun-ml.github.io/wotr-planner/'; return base + '#sync=' + this.code(); },
-    useCode(text) {
-      const m = String(text || '').match(/wbp1\.([A-Za-z0-9_-]+)/); if (!m) return null;
-      try { const o = JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))); if (!o || !o.t) return null;
-        store.set('syncToken', o.t); store.set('syncGist', o.g || ''); return run(); } catch (e) { return null; }
+    async connect(t) {
+      store.set('syncToken', t.trim());
+      try { await gh('/gists/' + gistId()); } catch (e) { store.set('syncToken', ''); S.error = e.status === 404 ? 'that token cannot see the sync gist (is it for the right GitHub account, with the gist scope?)' : e.message; return false; }
+      await run(); return true;
     },
-    disconnect() { store.set('syncToken', ''); store.set('syncGist', ''); S.status = ''; S.error = ''; },
+    async setPassword(pw) {
+      if (!token() || !pw) return false;
+      const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12)), iter = 600000;
+      const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await keyOf(pw, salt, iter), enc.encode(token()));
+      const lock = { v: 1, iter, salt: b64(salt), iv: b64(iv), ct: b64(ct) };
+      await gh('/gists/' + gistId(), { method: 'PATCH', body: JSON.stringify({ files: { [LOCK]: { content: JSON.stringify(lock) } } }) });
+      S.lock = lock; cache = null; return true;
+    },
+    async unlock(pw) {
+      const L = S.lock; if (!L || !pw) return false;
+      try {
+        const t = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(L.iv) }, await keyOf(pw, unb64(L.salt), L.iter || 600000), unb64(L.ct)));
+        store.set('syncToken', t); S.error = ''; await run(); return true;
+      } catch (e) { S.error = 'wrong password'; return false; }
+    },
+    disconnect() { store.set('syncToken', ''); S.error = ''; run(); },
     start() {
-      S.last = store.get('syncLast', null); stamp();
-      const fromLink = () => { if (!/[#&]sync=wbp1\./.test(location.hash || '')) return; this.useCode(location.hash); go('builds'); };
-      addEventListener('hashchange', fromLink);
-      if (/[#&]sync=wbp1\./.test(location.hash || '')) fromLink(); else run();
+      S.last = store.get('syncLast', null);
+      run();
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') run(); });
       setInterval(() => { if (document.visibilityState === 'visible') run(); }, 60000);
     },
@@ -7689,33 +7709,35 @@ const Sync = (() => {
 })();
 function syncCard() {
   const S = Sync.S, on = !!Sync.token();
-  const when = S.last ? new Date(S.last).toLocaleString() : 'never';
+  const when = S.last ? new Date(S.last).toLocaleString() : 'not yet';
+  const pwInput = (id, ph) => ctl('input', { type: 'password', id, autocomplete: 'off', placeholder: ph }, null);
+  const onEnter = (el, fn) => { el.addEventListener('keydown', e => { if (e.key === 'Enter') fn(); }); return el; };
+  const head = h('p', null, h('strong', { class: S.error ? 'bad' : 'okc' }, S.error ? 'Problem: ' + S.error : S.status === 'syncing…' ? 'Syncing…' : on ? 'Saving to all your devices' : 'Loading from your other devices'),
+    h('small', null, ' · last checked ' + when));
+  const intro = h('p', null, h('small', null, 'Builds and parties live in a private gist on your GitHub account. Every device that opens this page loads them automatically, with nothing to set up. The newest change to a build wins.'));
   if (on) {
-    const link = Sync.link(), note = h('small', { class: 'okc', id: 'sync-copied' }, '');
-    const say = t => { const el = document.getElementById('sync-copied'); if (el) el.textContent = t; };
-    const copy = () => { const bad = () => say(' Could not copy: open “Show link” and copy it.');
-      try { navigator.clipboard.writeText(link).then(() => say(' Copied.'), bad); } catch (e) { bad(); } };
-    return card('Sync',
-      h('p', null, h('strong', { class: S.error ? 'bad' : 'okc' }, S.error ? 'Not synced: ' + S.error : S.status === 'syncing…' ? 'Syncing…' : 'Synced'), h('small', null, ' · last sync ' + when)),
-      h('p', null, h('small', null, 'Builds and parties are kept in a secret gist on your GitHub account and merged on every connected device. The newest change to a build wins.')),
-      h('p', { class: 'btns' }, btn('Sync now', () => Sync.pull(), 'secondary'), btn('Turn off on this device', () => { Sync.disconnect(); render(); }, 'outline secondary')),
-      h('h4', null, 'Add another device or browser'),
-      h('p', null, h('small', null, 'Open this link on the other device (send it to yourself). It connects that browser at once, with no new token. In Obsidian, paste the link into Builds › Sync there. Keep it private: it lets whoever has it edit your gists.')),
-      h('p', { class: 'btns' }, navigator.share ? btn('Share link', () => navigator.share({ title: 'WotR Build Planner sync', url: link }).catch(() => { }), '') : null, btn('Copy link', copy, navigator.share ? 'secondary' : ''), note),
-      h('details', null, h('summary', null, h('small', null, 'Show link')), h('input', { type: 'text', readonly: true, value: link, 'data-nosave': '', onfocus: e => e.target.select() })));
+    const pw = pwInput('sync-newpw', 'a password you will remember');
+    const setPw = () => { const v = pw.value; if (v.length < 8) { S.error = 'use at least 8 characters'; render(); return; } Sync.setPassword(v).then(() => { S.error = ''; render(); }, e => { S.error = e.message; render(); }); };
+    return card('Sync', head, intro,
+      h('p', { class: 'btns' }, btn('Sync now', () => Sync.pull(), 'secondary'), btn('Stop saving from this device', () => { Sync.disconnect(); render(); }, 'outline secondary')),
+      Sync.canLock() ? h('details', S.lock ? null : { open: true }, h('summary', null, S.lock ? 'Change the sync password' : 'Let your other devices save too'),
+        h('p', null, h('small', null, S.lock ? 'Other devices unlock saving with this password, once each.' : 'Choose a password. On any other device, enter it once in Builds › Sync and that device saves too, with no token. Use a few words: the locked key sits next to your builds.')),
+        field('Sync password', onEnter(pw, setPw)), h('p', { class: 'btns' }, btn(S.lock ? 'Change password' : 'Set password', setPw, ''))) : null);
   }
-  const inp = ctl('input', { type: 'password', id: 'sync-token', autocomplete: 'off', placeholder: 'sync link, or a GitHub token' }, null);
-  const go1 = () => { const v = inp.value.trim(); if (!v) return; const r = Sync.useCode(v) || Sync.connect(v); Promise.resolve(r).then(render); };
-  inp.addEventListener('keydown', e => { if (e.key === 'Enter') go1(); });
-  return card('Sync across devices',
-    h('p', null, h('small', null, 'Keep the same builds on every browser and device (this page, your phone, Obsidian).')),
-    h('p', null, h('strong', null, 'Already syncing somewhere? '), h('small', null, 'On that device, open Builds › Sync › Copy link, then open the link here or paste it below.')),
-    h('p', null, h('strong', null, 'First device: '), h('small', null, 'make one token that can only use gists: '),
-      h('a', { href: 'https://github.com/settings/tokens/new?scopes=gist&description=WotR%20Build%20Planner%20sync', target: '_blank', rel: 'noopener' }, 'github.com › new token with only “gist”'),
-      h('small', null, ' (choose “No expiration”), then paste it below. You only do this once; other devices use the sync link.')),
-    field('Sync link or token', inp),
-    h('p', { class: 'btns' }, btn('Connect', go1, '')),
-    S.error ? h('p', { class: 'bad' }, h('small', null, S.error)) : null);
+  if (S.lock && Sync.canLock()) {
+    const pw = pwInput('sync-pw', 'your sync password');
+    const go1 = () => { const v = pw.value; if (v) Sync.unlock(v).then(render); };
+    return card('Sync', head, intro,
+      h('p', null, 'Changes made on this device stay here until you turn on saving. Enter your sync password once:'),
+      field('Sync password', onEnter(pw, go1)), h('p', { class: 'btns' }, btn('Turn on saving', go1, '')));
+  }
+  const inp = pwInput('sync-token', 'ghp_…');
+  const go2 = () => { const v = inp.value.trim(); if (v) Sync.connect(v).then(render); };
+  return card('Sync', head, intro,
+    h('p', null, 'To save changes from this device to the others, connect it once with a GitHub token that can only use gists: ',
+      h('a', { href: 'https://github.com/settings/tokens/new?scopes=gist&description=WotR%20Build%20Planner%20sync', target: '_blank', rel: 'noopener' }, 'make a token (tick only “gist”, no expiration)'),
+      '. Then set a password, and other devices only need that password.'),
+    field('GitHub token', onEnter(inp, go2)), h('p', { class: 'btns' }, btn('Connect', go2, '')));
 }
 const entry = id => app.builds.find(x => x.id === (id || app.active)) || null;
 const cur = () => { const e = entry(); return e ? e.build : null; };
@@ -9549,7 +9571,7 @@ VIEWS.builds = function () {
         btn('Edit', () => { app.active = x.id; saveAll(); go('edit'); }),
         btn('Duplicate', () => { const c = clone(b); c.name = (b.name || 'Build') + ' copy'; addBuild(c, false); render(); }),
         btn('Rename', () => renameDialog('Rename build', b.name, v => { b.name = v; saveAll(); render(); })),
-        btn('Delete', () => dialog('Delete build', h('p', null, 'Delete “' + (b.name || '(unnamed)') + '”? It is removed from this browser (and from your other devices if sync is on) and cannot be undone. Export it first if you may want it back.'),
+        btn('Delete', () => dialog('Delete build', h('p', null, 'Delete “' + (b.name || '(unnamed)') + '”? It is removed from this browser (and from your other devices when saving is on) and cannot be undone. Export it first if you may want it back.'),
           [btn('Delete', () => {
             app.builds = app.builds.filter(y => y !== x);
             for (const q of app.parties) q.members = q.members.filter(id => id !== x.id);
@@ -9562,7 +9584,7 @@ VIEWS.builds = function () {
       btn('New companion', () => { const b = freshBuild('Companion ' + (app.builds.length + 1)); b.companion = app.lists.companions[0].companion; delete b.alignment; b.levels = []; addBuild(b); go('build', 'char'); }, 'secondary'),
       btn('New mercenary', () => { const b = freshBuild('Mercenary ' + (app.builds.length + 1)); b.mercenary = true; addBuild(b); go('build', 'char'); }, 'secondary')),
     rows.length ? rows : h('p', null, 'No builds yet. Start one, or paste one under Import / export.'),
-    h('p', null, h('small', null, Sync.token() ? 'Builds are kept in this browser and synced to your GitHub gist.' : 'Builds are kept in this browser only until you turn on sync below. Import / export also moves them.'))),
+    h('p', null, h('small', null, Sync.token() ? 'Builds are saved to all your devices.' : 'Builds from your other devices load here automatically. Changes made here are saved to your other devices once saving is on (Sync, below).'))),
   syncCard()];
 };
 VIEWS.rules = function () {
