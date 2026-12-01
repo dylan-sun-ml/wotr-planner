@@ -434,6 +434,16 @@ table.buff-grid td.plan>div{white-space:nowrap}
 ul.apply-list{max-height:50vh;overflow:auto;padding-left:1.1rem}
 ul.apply-list li{margin:.15rem 0}
 @media (min-width:768px){.phasebar{flex-wrap:wrap;overflow-x:visible}}
+/* Context > Skill coverage / Camping */
+.sg{border-radius:3px}
+.sg-best{background:color-mix(in srgb,var(--ok) 38%,transparent);font-weight:600;color:var(--ink-strong)}
+.sg-top{background:color-mix(in srgb,var(--ok) 18%,transparent)}
+.sg-tr{background:color-mix(in srgb,var(--ink) 7%,transparent)}
+.sg-no{color:var(--mute)}
+table.skillgrid td.sg{min-width:2.6rem}
+table.skillgrid tfoot td,table.skillgrid tfoot th{border-top:2px solid var(--line)}
+.camp-in{grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.5rem}
+span.sg{padding:0 .3rem}
 
 </style>
 </head>
@@ -7557,7 +7567,134 @@ const app = {
   cmpA: null, cmpB: null, ctx: { hide: [], chars: [] }, coverage: null, error: null, lastEvalMs: 0, descs: {},
 };
 const DEFAULT_RULES = { mythicCap: 10, pointBuyTotal: 25 };
-function saveAll() { store.set('builds', app.builds); store.set('active', app.active); store.set('parties', app.parties); store.set('party', app.party); }
+function saveAll() { store.set('builds', app.builds); store.set('active', app.active); store.set('parties', app.parties); store.set('party', app.party); Sync.changed(); }
+
+// =============================================================================================
+// Sync: builds and parties in one secret GitHub gist, so every browser and device (web, Obsidian) sees the same set.
+// Each device keeps a gist-only GitHub token (entered by the user in Builds > Sync; kept in this browser only).
+// Merge: per build/party, the newest change wins; a delete leaves a tombstone so it is not brought back.
+// =============================================================================================
+const Sync = (() => {
+  const FILE = 'wotr-build-planner.json', DESC = 'WotR Build Planner sync (do not edit by hand)', API = 'https://api.github.com';
+  let meta = null, timer = null, busy = false, again = false;
+  const S = { status: '', error: '', last: null };
+  const token = () => store.get('syncToken', '');
+  const gistId = () => store.get('syncGist', '');
+  const hash = o => { const t = JSON.stringify(o); let x = 2166136261; for (let i = 0; i < t.length; i++) { x ^= t.charCodeAt(i); x = Math.imul(x, 16777619); } return (x >>> 0).toString(36) + t.length; };
+  const syncable = x => ({ id: x.id, build: x.build });
+  const loadMeta = () => { if (!meta) { meta = store.get('syncMeta', null) || { items: {}, tomb: {} }; meta.items = meta.items || {}; meta.tomb = meta.tomb || {}; } return meta; };
+  // record which builds/parties changed since the last call (time-stamped), and deletions as tombstones
+  function stamp() {
+    const m = loadMeta(), now = Date.now(), seen = new Set();
+    const one = (kind, id, obj) => { const k = kind + ':' + id, h0 = hash(obj); seen.add(k); const e = m.items[k]; if (!e || e.h !== h0) m.items[k] = { h: h0, t: now }; delete m.tomb[k]; };
+    for (const x of app.builds) one('b', x.id, syncable(x).build);
+    for (const p of app.parties) one('p', p.id, p);
+    for (const k of Object.keys(m.items)) if (!seen.has(k)) { m.tomb[k] = now; delete m.items[k]; }
+    store.set('syncMeta', m);
+  }
+  function snapshot() {
+    stamp(); const m = loadMeta();
+    return { format: 'wotr-sync/1', saved: Date.now(),
+      builds: app.builds.map(x => Object.assign(syncable(x), { t: m.items['b:' + x.id].t })),
+      parties: app.parties.map(p => Object.assign({}, p, { t: m.items['p:' + p.id].t })), tomb: m.tomb };
+  }
+  async function gh(path, opts) {
+    const r = await fetch(API + path, Object.assign({}, opts, { headers: Object.assign({ Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token() }, (opts || {}).headers || {}) }));
+    if (!r.ok) { const e = new Error(r.status === 401 ? 'GitHub refused the token (expired or wrong?)' : r.status === 404 ? 'sync file not found' : 'GitHub error ' + r.status); e.status = r.status; throw e; }
+    return r.status === 204 ? null : r.json();
+  }
+  async function findGist() {
+    if (gistId()) return gistId();
+    for (let page = 1; page <= 10; page++) {
+      const list = await gh('/gists?per_page=100&page=' + page);
+      const g = list.find(x => x.files && x.files[FILE]); if (g) { store.set('syncGist', g.id); return g.id; }
+      if (list.length < 100) break;
+    }
+    return '';
+  }
+  async function readRemote(id) {
+    const g = await gh('/gists/' + id), f = g.files && g.files[FILE];
+    if (!f) return null;
+    const text = f.truncated ? await (await fetch(f.raw_url)).text() : f.content;
+    try { return JSON.parse(text); } catch (e) { return null; }
+  }
+  // newest wins per item; a tombstone newer than the item removes it
+  function merge(remote) {
+    const m = loadMeta(); let changed = false;
+    if (!remote) return false;
+    for (const [k, t] of Object.entries(remote.tomb || {})) if (!m.tomb[k] || m.tomb[k] < t) m.tomb[k] = t;
+    const apply = (kind, list, remoteList, put) => {
+      for (const r of remoteList || []) {
+        const k = kind + ':' + r.id, mine = m.items[k], dead = m.tomb[k];
+        if (dead && dead >= (r.t || 0)) continue;
+        if (!mine || (r.t || 0) > mine.t) { put(r); m.items[k] = { h: hash(kind === 'b' ? r.build : stripT(r)), t: r.t || 0 }; delete m.tomb[k]; changed = true; }
+      }
+      for (const k of Object.keys(m.tomb)) if (k.startsWith(kind + ':') && !m.items[k]) { const i = list().findIndex(x => x.id === k.slice(2)); if (i >= 0) { list().splice(i, 1); changed = true; } }
+    };
+    const stripT = r => { const o = Object.assign({}, r); delete o.t; return o; };
+    // apply tombstones to local items older than the delete
+    for (const [k, t] of Object.entries(m.tomb)) {
+      const e = m.items[k]; if (e && e.t > t) { delete m.tomb[k]; continue; }
+      if (e) delete m.items[k];
+    }
+    apply('b', () => app.builds, remote.builds, r => { const i = app.builds.findIndex(x => x.id === r.id); const x = { id: r.id, build: r.build }; if (i >= 0) app.builds[i] = x; else app.builds.push(x); });
+    apply('p', () => app.parties, remote.parties, r => { const p = stripT(r); const i = app.parties.findIndex(x => x.id === r.id); if (i >= 0) app.parties[i] = p; else app.parties.push(p); });
+    for (const p of app.parties) p.members = p.members.filter(id => app.builds.some(y => y.id === id));
+    if (!app.builds.some(y => y.id === app.active)) app.active = app.builds.length ? app.builds[0].id : null;
+    store.set('syncMeta', m);
+    return changed;
+  }
+  async function run() {
+    if (!token()) return;
+    if (busy) { again = true; return; }
+    busy = true; S.error = ''; S.status = 'syncing…'; renderSoon();
+    try {
+      let id = await findGist(), remote = null;
+      if (id) { try { remote = await readRemote(id); } catch (e) { if (e.status === 404) { store.set('syncGist', ''); id = await findGist(); remote = id ? await readRemote(id) : null; } else throw e; } }
+      stamp();
+      const pulled = merge(remote);
+      if (pulled) { store.set('builds', app.builds); store.set('parties', app.parties); store.set('active', app.active); stamp(); }
+      const mine = snapshot(), same = remote && hash({ b: remote.builds, p: remote.parties, t: remote.tomb }) === hash({ b: mine.builds, p: mine.parties, t: mine.tomb });
+      if (!id) { const g = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: DESC, public: false, files: { [FILE]: { content: JSON.stringify(mine) } } }) }); store.set('syncGist', g.id); }
+      else if (!same) await gh('/gists/' + id, { method: 'PATCH', body: JSON.stringify({ files: { [FILE]: { content: JSON.stringify(mine) } } }) });
+      S.last = Date.now(); S.status = 'synced'; store.set('syncLast', S.last);
+      if (pulled) render();
+    } catch (e) { S.error = (e && e.message) || String(e); S.status = 'not synced'; }
+    finally { busy = false; renderSoon(); if (again) { again = false; setTimeout(run, 500); } }
+  }
+  let rq = null; const renderSoon = () => { if (app.view === 'builds' && !rq) rq = setTimeout(() => { rq = null; render(); }, 50); };
+  return {
+    S, token, gistId,
+    changed() { stamp(); if (!token()) return; clearTimeout(timer); timer = setTimeout(run, 2500); },
+    pull() { return run(); },
+    connect(t) { store.set('syncToken', t.trim()); store.set('syncGist', ''); return run(); },
+    disconnect() { store.set('syncToken', ''); store.set('syncGist', ''); S.status = ''; S.error = ''; },
+    start() {
+      S.last = store.get('syncLast', null); stamp();
+      if (!token()) return;
+      run();
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') run(); });
+      setInterval(() => { if (document.visibilityState === 'visible') run(); }, 60000);
+    },
+  };
+})();
+function syncCard() {
+  const S = Sync.S, on = !!Sync.token();
+  const when = S.last ? new Date(S.last).toLocaleString() : 'never';
+  if (on) return card('Sync',
+    h('p', null, h('strong', { class: S.error ? 'bad' : 'okc' }, S.error ? 'Not synced: ' + S.error : S.status === 'syncing…' ? 'Syncing…' : 'Synced'), h('small', null, ' · last sync ' + when)),
+    h('p', null, h('small', null, 'Builds and parties are kept in a secret gist on your GitHub account and merged on every device that has a sync token. The newest change to a build wins.')),
+    h('p', { class: 'btns' }, btn('Sync now', () => Sync.pull(), ''), btn('Turn off on this device', () => { Sync.disconnect(); render(); })));
+  const inp = ctl('input', { type: 'password', id: 'sync-token', autocomplete: 'off', placeholder: 'ghp_… or github_pat_…' }, null);
+  return card('Sync across devices',
+    h('p', null, h('small', null, 'To see the same builds on every browser and device (web page, phone, Obsidian), connect each one to your GitHub account once. ' +
+      'Create a token that can only use gists: ')),
+    h('p', null, h('a', { href: 'https://github.com/settings/tokens/new?scopes=gist&description=WotR%20Build%20Planner%20sync', target: '_blank', rel: 'noopener' }, 'github.com → new token (classic) with only the “gist” scope'),
+      h('small', null, ' (set “No expiration” or a long expiry), then paste it here. The token stays in this browser; builds go to a secret gist only you can list.')),
+    field('GitHub token', inp),
+    h('p', { class: 'btns' }, btn('Connect', () => { const v = inp.value.trim(); if (v) Sync.connect(v).then(render); }, '')),
+    S.error ? h('p', { class: 'bad' }, h('small', null, S.error)) : null);
+}
 const entry = id => app.builds.find(x => x.id === (id || app.active)) || null;
 const cur = () => { const e = entry(); return e ? e.build : null; };
 const newId = p => (p || 'b') + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -8858,7 +8995,86 @@ function basicMatrix(members, evsM) {
 // =============================================================================================
 // Context view (story 4): one dense board for the party (or every build), with filters
 // =============================================================================================
-const CTX_SECTIONS = [['timeline', 'Timeline'], ['stats', 'Stats'], ['skills', 'Skills'], ['spells', 'Spells'], ['pets', 'Pets'], ['coverage', 'Coverage'], ['flags', 'Flags']];
+const CTX_SECTIONS = [['timeline', 'Timeline'], ['stats', 'Stats'], ['skills', 'Skills'], ['spells', 'Spells'], ['pets', 'Pets'], ['camp', 'Camping'], ['coverage', 'Coverage'], ['flags', 'Flags']];
+// Context > Skills: characters (rows) against skills (columns). Shade: the party's best (or within 2 of it), trained
+// (ranks in it), untrained. The last row names who covers each skill; a skill nobody has ranks in is a gap.
+const SKILL_ABBR = { SkillAthletics: 'Ath', SkillMobility: 'Mob', SkillThievery: 'Tri', SkillStealth: 'Ste', SkillKnowledgeArcana: 'Arc',
+  SkillKnowledgeWorld: 'Wor', SkillLoreNature: 'Nat', SkillLoreReligion: 'Rel', SkillPerception: 'Perc', SkillPersuasion: 'Pers', SkillUseMagicDevice: 'UMD' };
+function skillGridCard(members, evsM, whoTh) {
+  const S = W.SKILLS, sk = (k, s) => evsM[k].final.skills[s] || { total: 0, ranks: 0 };
+  const best = S.map(s => Math.max(...members.map((m, k) => sk(k, s).total)));
+  const cell = (k, s, j) => { const v = sk(k, s), top = v.total >= best[j] - 2 && v.ranks > 0;
+    return h('td', { class: 'num sg ' + (v.total === best[j] && v.ranks > 0 ? 'sg-best' : top ? 'sg-top' : v.ranks > 0 ? 'sg-tr' : 'sg-no'),
+      title: (members[k].build.name || '') + ' · ' + statName(s) + ' ' + sign(v.total) + ' (' + v.ranks + ' ranks' + (v.classSkill ? ', class skill' : '') + ')' }, sign(v.total)); };
+  const who = S.map((s, j) => { const ids = members.map((m, k) => k).filter(k => sk(k, s).ranks > 0 && sk(k, s).total === best[j]);
+    return ids.length ? ids.map(k => members[k].build.name || '?').join(', ') : null; });
+  const gaps = S.filter((s, j) => !who[j]);
+  return card('Skill coverage', h('div', { class: 'tw' }, h('table', { class: 'compact skillgrid' },
+    h('thead', null, h('tr', null, h('th', null, ''), S.map(s => h('th', { class: 'num', title: statName(s) }, SKILL_ABBR[s] || statName(s))))),
+    h('tbody', null, members.map((m, k) => h('tr', null, whoTh(m), S.map((s, j) => cell(k, s, j))))),
+    h('tfoot', null, h('tr', null, h('th', null, 'Best'), S.map((s, j) => h('td', { class: 'num' + (who[j] ? '' : ' bad'), title: who[j] ? statName(s) + ': ' + who[j] : statName(s) + ': nobody has ranks' }, who[j] ? sign(best[j]) : 'gap')))))),
+    h('p', null, h('small', null, h('span', { class: 'sg sg-best' }, ' best '), ' ', h('span', { class: 'sg sg-top' }, ' within 2 '), ' ', h('span', { class: 'sg sg-tr' }, ' has ranks '), ' ', h('span', { class: 'sg sg-no' }, ' no ranks '),
+      ' · totals at the final level, without gear or buffs. Hover a cell for ranks.' + (gaps.length ? ' Nobody has ranks in: ' + gaps.map(statName).join(', ') + '.' : ''))));
+}
+// Context > Camping: the game's 6 camp roles (C# CampingRoleType). One character per role (pets cannot); a second
+// character on a role adds a flat +2 and their own skill does not count. Chance = clamp((bonus + 21 - DC) * 5%)
+// (RuleSkillCheck.CalculateChances). DCs: Divine Service 15 + area CR; Camouflage 10; each watch 10 + the weakest
+// enemy's Stealth; Alchemist cooking 15 (recipe default); Scroll Scribe 5 + the scroll's caster level. The difficulty
+// setting adds its skill check DC bonus to all of them (not in the planner's data, so it is an input).
+const CAMP_ROLES = [
+  { id: 'divine', name: 'Divine Service', skills: ['SkillLoreReligion'], what: 'slows corruption', dc: c => 15 + c.cr },
+  { id: 'camo', name: 'Camouflage', skills: ['SkillStealth'], what: 'fewer night attacks', dc: c => 10 },
+  { id: 'watch1', name: 'First watch', skills: ['SkillPerception'], what: 'spots a night attack', dc: c => 10 + c.enemy },
+  { id: 'watch2', name: 'Second watch', skills: ['SkillPerception'], what: 'spots a night attack', dc: c => 10 + c.enemy },
+  { id: 'alch', name: 'Alchemist', skills: ['SkillKnowledgeWorld'], what: 'cooking (potions need a caster)', dc: c => 15 },
+  { id: 'scribe', name: 'Scroll scribe', skills: ['SkillKnowledgeArcana', 'SkillLoreReligion'], what: 'scrolls: Arcana for arcane, Religion for divine', dc: c => 5 + c.scl, caster: true },
+];
+function campCard(members, evsM, whoTh, setCtx) {
+  const lvl = Math.max(...evsM.map(e => e.final.charLevel || 1));
+  const lv20 = Math.min(20, lvl), cfg = Object.assign({ cr: lv20, enemy: lv20 + 3, scl: lv20, diff: 0 }, app.ctx.camp || {});
+  const num = (key, label, min, max) => field(label, ctl('input', { type: 'number', id: 'camp-' + key, min, max, step: 1, value: cfg[key] }, (e, el) => {
+    const v = parseInt(el.value, 10); if (!Number.isFinite(v)) return; app.ctx.camp = Object.assign({}, app.ctx.camp || {}, { [key]: v }); store.set('ctx', app.ctx); scheduleRender(); }, 'change'));
+  const bonus = (k, r) => Math.max(...r.skills.map(s => (evsM[k].final.skills[s] || { total: -99 }).total));
+  const dc = r => r.dc(cfg) + cfg.diff;
+  const chance = (b, d) => Math.max(0, Math.min(100, (b + 21 - d) * 5));
+  const ok = (k, r) => !r.caster || (evsM[k].final.books || []).length > 0;
+  const n = members.length, R = CAMP_ROLES.length;
+  const score = (k, r) => ok(k, r) ? chance(bonus(k, r), dc(r)) + bonus(k, r) / 1000 : -1;
+  // best assignment: one character per role, the largest total chance (exact for up to 14 characters, else greedy)
+  let pick = new Array(R).fill(-1);
+  if (n <= 14) {
+    const memo = new Map();
+    const f = (i, used) => { if (i === R) return [0, []]; const key = i * 65536 + used; if (memo.has(key)) return memo.get(key);
+      let bestV = f(i + 1, used), out = [bestV[0], [-1].concat(bestV[1])];
+      for (let k = 0; k < n; k++) if (!(used & (1 << k)) && score(k, CAMP_ROLES[i]) >= 0) { const nx = f(i + 1, used | (1 << k)), v = nx[0] + score(k, CAMP_ROLES[i]); if (v > out[0]) out = [v, [k].concat(nx[1])]; }
+      memo.set(key, out); return out; };
+    pick = f(0, 0)[1];
+  } else { const used = new Set(); CAMP_ROLES.forEach((r, i) => { let b = -1; for (let k = 0; k < n; k++) if (!used.has(k) && score(k, r) >= 0 && (b < 0 || score(k, r) > score(b, r))) b = k; if (b >= 0) { used.add(b); pick[i] = b; } }); }
+  // spare characters help (+2) the roles with the lowest chance, as the game's auto-assign does
+  const help = new Array(R).fill(-1), spare = members.map((m, k) => k).filter(k => !pick.includes(k));
+  for (const k of spare) { let w = -1; CAMP_ROLES.forEach((r, i) => { if (pick[i] < 0 || help[i] >= 0 || !ok(k, r)) return; const c = chance(bonus(pick[i], r), dc(r)); if (c < 100 && (w < 0 || c < chance(bonus(pick[w], CAMP_ROLES[w]), dc(CAMP_ROLES[w])))) w = i; }); if (w >= 0) help[w] = k; }
+  const pct = c => h('span', { class: c >= 95 ? 'okc' : c >= 60 ? '' : c >= 30 ? 'warn' : 'bad' }, c + '%');
+  const rows = CAMP_ROLES.map((r, i) => {
+    const k = pick[i], d = dc(r);
+    if (k < 0) return h('tr', null, h('td', null, h('strong', null, r.name), h('br'), h('small', { class: 'muted' }, r.what)), h('td', null, r.skills.map(statName).join(' / ')), h('td', { class: 'num' }, d), h('td', { colspan: 3, class: 'bad' }, (r.caster ? 'no caster free' : 'nobody free') + (n < R ? ' (' + n + ' characters for ' + R + ' roles)' : '')));
+    const b = bonus(k, r) + (help[i] >= 0 ? 2 : 0);
+    return h('tr', null, h('td', null, h('strong', null, r.name), h('br'), h('small', { class: 'muted' }, r.what)), h('td', null, r.skills.map(statName).join(' / ')), h('td', { class: 'num' }, d),
+      whoTh(members[k]), h('td', { class: 'num' }, sign(b) + (help[i] >= 0 ? ' (incl. +2 from ' + (members[help[i]].build.name || '?') + ')' : '')), h('td', { class: 'num' }, pct(chance(b, d))));
+  });
+  // everyone's chance at every role, to see the alternatives
+  const grid = h('details', null, h('summary', null, h('small', null, 'Everyone’s chance at each role')), h('div', { class: 'tw' }, h('table', { class: 'compact striped' },
+    h('thead', null, h('tr', null, h('th', null, ''), CAMP_ROLES.map(r => h('th', { class: 'num' }, r.name)))),
+    h('tbody', null, members.map((m, k) => h('tr', null, whoTh(m), CAMP_ROLES.map((r, i) => h('td', { class: 'num' + (pick[i] === k ? ' sg-best' : '') }, ok(k, r) ? [sign(bonus(k, r)), ' ', pct(chance(bonus(k, r), dc(r)))] : h('small', { class: 'muted' }, 'not a caster')))))))));
+  return card('Camping',
+    h('div', { class: 'grid camp-in' }, num('cr', 'Area CR', 0, 40), num('enemy', 'Enemy Stealth', 0, 80), num('scl', 'Scroll caster level', 1, 40), num('diff', 'Difficulty DC bonus', -10, 20)),
+    h('div', { class: 'tw' }, h('table', { class: 'striped compact' },
+      h('thead', null, h('tr', null, h('th', null, 'Role'), h('th', null, 'Skill'), h('th', { class: 'num' }, 'DC'), h('th', null, 'Best fit'), h('th', { class: 'num' }, 'Bonus'), h('th', { class: 'num' }, 'Chance'))),
+      h('tbody', null, rows))),
+    grid,
+    h('p', null, h('small', null, 'One character per role; pets cannot take one. A second character on a role adds +2, whatever their own skill. Chance is the game’s: (bonus + 21 − DC) × 5%, from 0 to 100%; a natural 1 or 20 is not special. ' +
+      'DCs: Divine Service 15 + area CR (10 in dungeons); Camouflage 10; each watch 10 + the weakest attacker’s Stealth, rolled only if an attack comes (one of the two watches at random); cooking 15 for most recipes; scrolls 5 + the scroll’s caster level. ' +
+      'The difficulty setting adds its skill check DC bonus (not in the planner’s data; 0 here). Skill totals are at the final level, without gear or buffs.')));
+}
 VIEWS.context = function () {
   const p = activeParty();
   let members = p && p.members.length ? partyMembers(p) : app.builds.slice();
@@ -8898,12 +9114,8 @@ VIEWS.context = function () {
         h('td', { class: 'num' }, T.attacks.map(sign).join('/')), h('td', { class: 'num' }, T.hp.total),
         ['SaveFortitude', 'SaveReflex', 'SaveWill'].map(s => h('td', { class: 'num' }, sign(T.saves[s].total))), h('td', { class: 'num' }, T.charLevel + (T.mythicLevel ? '/M' + T.mythicLevel : ''))); }))))));
   }
-  if (!hide.has('skills')) {
-    out.push(card('Skills', h('div', { class: 'tw' }, h('table', { class: 'striped compact' },
-      h('thead', null, h('tr', null, h('th', null, 'Skill'), members.map(whoTh))),
-      h('tbody', null, W.SKILLS.map(s => { const vals = evsM.map(e => e.final.skills[s].total), best = Math.max(...vals);
-        return h('tr', null, h('td', null, statName(s)), vals.map(v => h('td', { class: 'num' }, v === best ? h('strong', null, sign(v)) : sign(v)))); }))))));
-  }
+  if (!hide.has('skills')) out.push(skillGridCard(members, evsM, whoTh));
+  if (!hide.has('camp')) out.push(campCard(members, evsM, whoTh, setCtx));
   if (!hide.has('spells')) {
     const rows = [];
     members.forEach((m, k) => evsM[k].final.books.forEach(bk => rows.push(h('tr', null, whoTh(m), h('td', null, bk.name), h('td', { class: 'num' }, bk.casterLevel),
@@ -9315,7 +9527,7 @@ VIEWS.builds = function () {
         btn('Edit', () => { app.active = x.id; saveAll(); go('edit'); }),
         btn('Duplicate', () => { const c = clone(b); c.name = (b.name || 'Build') + ' copy'; addBuild(c, false); render(); }),
         btn('Rename', () => renameDialog('Rename build', b.name, v => { b.name = v; saveAll(); render(); })),
-        btn('Delete', () => dialog('Delete build', h('p', null, 'Delete “' + (b.name || '(unnamed)') + '”? It is removed from this browser and cannot be undone. Export it first if you may want it back.'),
+        btn('Delete', () => dialog('Delete build', h('p', null, 'Delete “' + (b.name || '(unnamed)') + '”? It is removed from this browser (and from your other devices if sync is on) and cannot be undone. Export it first if you may want it back.'),
           [btn('Delete', () => {
             app.builds = app.builds.filter(y => y !== x);
             for (const q of app.parties) q.members = q.members.filter(id => id !== x.id);
@@ -9323,12 +9535,13 @@ VIEWS.builds = function () {
             saveAll(); closeDialog(); render();
           }, 'contrast'), btn('Cancel', closeDialog)]))));
   });
-  return card('Builds',
+  return [card('Builds',
     h('p', { class: 'btns' }, btn('New main character', () => { addBuild(freshBuild()); go('build', 'char'); }, ''),
       btn('New companion', () => { const b = freshBuild('Companion ' + (app.builds.length + 1)); b.companion = app.lists.companions[0].companion; delete b.alignment; b.levels = []; addBuild(b); go('build', 'char'); }, 'secondary'),
       btn('New mercenary', () => { const b = freshBuild('Mercenary ' + (app.builds.length + 1)); b.mercenary = true; addBuild(b); go('build', 'char'); }, 'secondary')),
     rows.length ? rows : h('p', null, 'No builds yet. Start one, or paste one under Import / export.'),
-    h('p', null, h('small', null, 'Builds are kept in this browser’s local storage on this device (in Obsidian or on the web), not in the file. Use Import / export to move them between devices.')));
+    h('p', null, h('small', null, Sync.token() ? 'Builds are kept in this browser and synced to your GitHub gist.' : 'Builds are kept in this browser only until you turn on sync below. Import / export also moves them.'))),
+  syncCard()];
 };
 VIEWS.rules = function () {
   const b = cur();
@@ -9557,12 +9770,13 @@ noSave($('#build-pick'), e => { if (e.type !== 'change') return; app.active = e.
   app.active = store.get('active', null);
   if (!app.builds.some(y => y.id === app.active)) app.active = app.builds.length ? app.builds[0].id : null;
   app.party = store.get('party', null);
-  const ctx = store.get('ctx', null); if (ctx && Array.isArray(ctx.hide)) app.ctx = { hide: ctx.hide, chars: Array.isArray(ctx.chars) ? ctx.chars : [] };
+  const ctx = store.get('ctx', null); if (ctx && Array.isArray(ctx.hide)) app.ctx = { hide: ctx.hide, chars: Array.isArray(ctx.chars) ? ctx.chars : [], camp: ctx.camp && typeof ctx.camp === 'object' ? ctx.camp : {} };
   app.covHide = store.get('covHide', []);
   app.view = store.get('view', app.builds.length ? 'build' : 'builds');
   if (!VIEWS[app.view]) app.view = 'builds';
   fromHash();
   render();
+  Sync.start();
   setTimeout(loadIcons, 200);
 })();
 
