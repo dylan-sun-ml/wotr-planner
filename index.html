@@ -7668,11 +7668,20 @@ const Sync = (() => {
     changed() { stamp(); if (!token()) return; clearTimeout(timer); timer = setTimeout(run, 2500); },
     pull() { return run(); },
     connect(t) { store.set('syncToken', t.trim()); store.set('syncGist', ''); return run(); },
+    // a sync link carries this device's token and gist id, so another browser connects with one tap (no new token)
+    code() { const raw = JSON.stringify({ t: token(), g: gistId() }); return 'wbp1.' + btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); },
+    link() { const base = /^https?:$/.test(location.protocol) ? location.href.split('#')[0] : 'https://dylan-sun-ml.github.io/wotr-planner/'; return base + '#sync=' + this.code(); },
+    useCode(text) {
+      const m = String(text || '').match(/wbp1\.([A-Za-z0-9_-]+)/); if (!m) return null;
+      try { const o = JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))); if (!o || !o.t) return null;
+        store.set('syncToken', o.t); store.set('syncGist', o.g || ''); return run(); } catch (e) { return null; }
+    },
     disconnect() { store.set('syncToken', ''); store.set('syncGist', ''); S.status = ''; S.error = ''; },
     start() {
       S.last = store.get('syncLast', null); stamp();
-      if (!token()) return;
-      run();
+      const fromLink = () => { if (!/[#&]sync=wbp1\./.test(location.hash || '')) return; this.useCode(location.hash); go('builds'); };
+      addEventListener('hashchange', fromLink);
+      if (/[#&]sync=wbp1\./.test(location.hash || '')) fromLink(); else run();
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') run(); });
       setInterval(() => { if (document.visibilityState === 'visible') run(); }, 60000);
     },
@@ -7681,18 +7690,31 @@ const Sync = (() => {
 function syncCard() {
   const S = Sync.S, on = !!Sync.token();
   const when = S.last ? new Date(S.last).toLocaleString() : 'never';
-  if (on) return card('Sync',
-    h('p', null, h('strong', { class: S.error ? 'bad' : 'okc' }, S.error ? 'Not synced: ' + S.error : S.status === 'syncing…' ? 'Syncing…' : 'Synced'), h('small', null, ' · last sync ' + when)),
-    h('p', null, h('small', null, 'Builds and parties are kept in a secret gist on your GitHub account and merged on every device that has a sync token. The newest change to a build wins.')),
-    h('p', { class: 'btns' }, btn('Sync now', () => Sync.pull(), ''), btn('Turn off on this device', () => { Sync.disconnect(); render(); })));
-  const inp = ctl('input', { type: 'password', id: 'sync-token', autocomplete: 'off', placeholder: 'ghp_… or github_pat_…' }, null);
+  if (on) {
+    const link = Sync.link(), note = h('small', { class: 'okc', id: 'sync-copied' }, '');
+    const say = t => { const el = document.getElementById('sync-copied'); if (el) el.textContent = t; };
+    const copy = () => { const bad = () => say(' Could not copy: open “Show link” and copy it.');
+      try { navigator.clipboard.writeText(link).then(() => say(' Copied.'), bad); } catch (e) { bad(); } };
+    return card('Sync',
+      h('p', null, h('strong', { class: S.error ? 'bad' : 'okc' }, S.error ? 'Not synced: ' + S.error : S.status === 'syncing…' ? 'Syncing…' : 'Synced'), h('small', null, ' · last sync ' + when)),
+      h('p', null, h('small', null, 'Builds and parties are kept in a secret gist on your GitHub account and merged on every connected device. The newest change to a build wins.')),
+      h('p', { class: 'btns' }, btn('Sync now', () => Sync.pull(), 'secondary'), btn('Turn off on this device', () => { Sync.disconnect(); render(); }, 'outline secondary')),
+      h('h4', null, 'Add another device or browser'),
+      h('p', null, h('small', null, 'Open this link on the other device (send it to yourself). It connects that browser at once, with no new token. In Obsidian, paste the link into Builds › Sync there. Keep it private: it lets whoever has it edit your gists.')),
+      h('p', { class: 'btns' }, navigator.share ? btn('Share link', () => navigator.share({ title: 'WotR Build Planner sync', url: link }).catch(() => { }), '') : null, btn('Copy link', copy, navigator.share ? 'secondary' : ''), note),
+      h('details', null, h('summary', null, h('small', null, 'Show link')), h('input', { type: 'text', readonly: true, value: link, 'data-nosave': '', onfocus: e => e.target.select() })));
+  }
+  const inp = ctl('input', { type: 'password', id: 'sync-token', autocomplete: 'off', placeholder: 'sync link, or a GitHub token' }, null);
+  const go1 = () => { const v = inp.value.trim(); if (!v) return; const r = Sync.useCode(v) || Sync.connect(v); Promise.resolve(r).then(render); };
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') go1(); });
   return card('Sync across devices',
-    h('p', null, h('small', null, 'To see the same builds on every browser and device (web page, phone, Obsidian), connect each one to your GitHub account once. ' +
-      'Create a token that can only use gists: ')),
-    h('p', null, h('a', { href: 'https://github.com/settings/tokens/new?scopes=gist&description=WotR%20Build%20Planner%20sync', target: '_blank', rel: 'noopener' }, 'github.com → new token (classic) with only the “gist” scope'),
-      h('small', null, ' (set “No expiration” or a long expiry), then paste it here. The token stays in this browser; builds go to a secret gist only you can list.')),
-    field('GitHub token', inp),
-    h('p', { class: 'btns' }, btn('Connect', () => { const v = inp.value.trim(); if (v) Sync.connect(v).then(render); }, '')),
+    h('p', null, h('small', null, 'Keep the same builds on every browser and device (this page, your phone, Obsidian).')),
+    h('p', null, h('strong', null, 'Already syncing somewhere? '), h('small', null, 'On that device, open Builds › Sync › Copy link, then open the link here or paste it below.')),
+    h('p', null, h('strong', null, 'First device: '), h('small', null, 'make one token that can only use gists: '),
+      h('a', { href: 'https://github.com/settings/tokens/new?scopes=gist&description=WotR%20Build%20Planner%20sync', target: '_blank', rel: 'noopener' }, 'github.com › new token with only “gist”'),
+      h('small', null, ' (choose “No expiration”), then paste it below. You only do this once; other devices use the sync link.')),
+    field('Sync link or token', inp),
+    h('p', { class: 'btns' }, btn('Connect', go1, '')),
     S.error ? h('p', { class: 'bad' }, h('small', null, S.error)) : null);
 }
 const entry = id => app.builds.find(x => x.id === (id || app.active)) || null;
