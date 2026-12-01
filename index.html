@@ -7446,7 +7446,7 @@ table.overview td:nth-child(2){white-space:nowrap}
  * Inlined by tools/build_html.py inside the page starter's IIFE (ui/template.html), so PAGE, store, noSave,
  * $ and root are in scope. The rules engine (src/*.js, window.WotrEngine) runs in a Web Worker built from the
  * same inlined script texts (CORE below); if a worker cannot start, CORE runs on the main thread instead.
- * Four views follow the user stories (research/USER_STORIES.md): Build, Edit, Party, Context; plus Builds,
+ * Four views follow the user stories (research/USER_STORIES.md): Build, Edit, Party, Skills (the Context story); plus Builds,
  * Rules, Import/export and Compare. Builds and parties live in store(); nothing is written to the file.
  */
 'use strict';
@@ -7589,11 +7589,6 @@ function CORE(self) {
       return { plan: res.plan, members, skipped: res.skipped, settings: res.settings, unknownMembers: res.unknownMembers || [],
         text: typeof W.bitlToText === 'function' ? W.bitlToText(res) : '' };
     },
-    coverage(a) {
-      if (typeof W.Party !== 'function' || !a.builds.length) return null;
-      const x = eng(a.builds[0].rules);
-      return clone(new W.Party(x.E, TAGS).coverage(a.builds, { names: a.builds.map(b => b.name || '') }));
-    },
   };
   self.onmessage = async e => {
     const { id, method, args } = e.data;
@@ -7694,13 +7689,13 @@ const ABIL_SHORT = { Strength: 'Str', Dexterity: 'Dex', Constitution: 'Con', Int
 // =============================================================================================
 // state
 // =============================================================================================
-const VIEWS_MAIN = [['build', 'Build'], ['edit', 'Edit'], ['party', 'Party'], ['buffs', 'Buffs'], ['context', 'Context']];
+const VIEWS_MAIN = [['build', 'Build'], ['edit', 'Edit'], ['party', 'Party'], ['buffs', 'Buffs'], ['context', 'Skills']];
 const VIEWS_MORE = [['builds', 'Builds'], ['rules', 'Rules'], ['io', 'Import / export'], ['compare', 'Compare']];
 const app = {
   builds: [], parties: [], active: null, party: null, view: 'build', step: 'char', lists: null, features: {},
   names: {}, open: null, optQ: {}, optSub: {}, exportMode: 'text', importText: '', importResult: null, exported: null,
   saveItems: null, saveStatus: '', moving: null, drag: null, editOpen: null, ripple: null, rippleBase: null,
-  cmpA: null, cmpB: null, ctx: { hide: [], chars: [] }, coverage: null, error: null, lastEvalMs: 0, descs: {},
+  cmpA: null, cmpB: null, ctx: { hide: [], chars: [] }, error: null, lastEvalMs: 0, descs: {},
 };
 const DEFAULT_RULES = { mythicCap: 10, pointBuyTotal: 25 };
 function saveAll() { store.set('builds', app.builds); store.set('active', app.active); store.set('parties', app.parties); store.set('party', app.party); Sync.changed(); }
@@ -8543,7 +8538,8 @@ VIEWS.build = function () {
   if (!ev) return waitCard(x);
   const n = b.levels.length, fixed = !!b.companion && !b.respec;
   if (app.step === 'char' && n) app.step = 0;
-  if (typeof app.step !== 'number' && app.step !== 'char' && app.step !== 'pets') app.step = n ? 0 : 'char';
+  if (app.step === 'pets') app.step = ev.pets.length ? petKey(ev.pets[0].type, petLevelRows(b, ev, ev.pets[0]).length ? 0 : null) : n ? 0 : 'char';
+  if (typeof app.step !== 'number' && app.step !== 'char' && !petStep(app.step)) app.step = n ? 0 : 'char';
   if (typeof app.step === 'number' && app.step >= n) app.step = n ? n - 1 : 'char';
   const railItem = (key, label, sub, bad, warn, guid, cls) => h('button', { type: 'button', class: 'rail-item' + (cls ? ' ' + cls : ''), 'aria-current': String(app.step) === String(key) ? 'step' : null, onclick: () => go('build', key) },
     icon(guid), h('span', { class: 'rail-text' }, h('span', null, label), sub ? h('small', null, ' · ' + sub) : null),
@@ -8574,9 +8570,17 @@ VIEWS.build = function () {
     if (mHave < mCap) items.push(h('button', { type: 'button', class: 'rail-item ghost', onclick: mythicUp, title: 'Add the next mythic rank' },
       h('span', { class: 'ico plus', 'aria-hidden': 'true' }, '+'), h('span', { class: 'rail-text' }, h('span', null, 'Mythic rank'), h('small', null, ' · rank ' + (mHave + 1)))));
   }
-  if (ev.pets.length) items.push(railItem('pets', 'Pets', ev.pets.map(p => p.name + ' ' + p.level).join(', '), ev.flags.filter(f => f.pet && f.sev === 'error').length, 0, null));
+  // each pet: its own track, one item per level-up (as the character's), or one item for a pet that levels itself
+  for (const pi of ev.pets) {
+    const rows = petLevelRows(b, ev, pi);
+    items.push(h('div', { class: 'rail-sec' }, pi.name, h('small', { class: 'muted' }, ' · level ' + pi.level + (pi.lost ? ' · lost' : ''))));
+    if (rows.length) rows.forEach(r => items.push(railItem(petKey(pi.type, r.k), 'Pet level ' + (r.k + 1), r.picks.join(', ') || (r.lg ? null : 'not reached'),
+      r.fl.filter(f => f.sev === 'error').length, r.fl.filter(f => f.sev !== 'error').length, null)));
+    else items.push(railItem(petKey(pi.type, null), 'Totals', 'levels itself', ev.flags.filter(f => f.pet === pi.type && f.sev === 'error').length, 0, null));
+  }
   const rail = h('nav', { class: 'rail', 'aria-label': 'Level-ups' }, items);
-  const stage = app.step === 'pets' ? petsView(x, ev) : stepView(x, ev, app.step === 'char' ? null : app.step);
+  const ps = petStep(app.step);
+  const stage = ps ? petStepView(x, ev, ps.type, ps.k) : stepView(x, ev, app.step === 'char' ? null : app.step);
   return [buildHeader(x, ev, true), h('div', { class: 'split' }, rail, h('div', { class: 'stage' }, stage, rippleView(x, ev)))];
 };
 function rippleView(x, ev) {
@@ -8878,40 +8882,70 @@ function spellSection(x, ev, i, flags) {
 }
 
 // ---- pets -----------------------------------------------------------------------------------
-function petsView(x, ev) {
-  const b = x.build;
-  if (!ev.pets.length) return card('Pets', h('p', null, 'No pets in this build. Animal companions and other pets come from features such as a druid’s Nature Bond or a ranger’s Hunter’s Bond.'));
-  return ev.pets.map(pi => {
-    const T = ev.final.pets.find(p => p.type === pi.type) || null;
-    const manual = !pi.auto && pi.type === 'AnimalCompanion';
-    const pb = (b.pets || {})[pi.type] || {};
-    const parts = [h('p', null, h('small', null, pi.type.replace(/([a-z])([A-Z])/g, '$1 $2') + ' · from ' + pi.source + ' · level ' + pi.level + (pi.target !== pi.level ? ' of ' + pi.target : '') +
-      (pi.auto ? ' · levels itself' : ' · levelled by you') + (pi.lost ? ' · lost' : '')))];
-    if (pi.extraPlanned) parts.push(flagLine({ sev: 'warn', text: pi.extraPlanned + ' planned pet level(s) beyond what the master’s level allows' }));
-    if (T) parts.push(h('details', { open: true }, h('summary', null, 'Totals'), totalsView(T, { feats: true })));
-    if (manual) {
-      const mx = ctl('input', { type: 'number', id: 'pet-max-' + pi.type, min: 0, max: 40, inputmode: 'numeric', placeholder: 'no cap', value: pb.maxLevel != null ? pb.maxLevel : '' },
-        (e, el) => update(y => { y.pets = y.pets || {}; const p = y.pets[pi.type] = Object.assign({ levels: [] }, y.pets[pi.type]); if (el.value === '') delete p.maxLevel; else p.maxLevel = Math.max(0, el.value | 0); }));
-      parts.push(h('div', { class: 'fgrid' }, field('Stop levelling the pet at (pending level-ups)', mx)));
-      const levels = pi.log.filter(l => !l.auto);
-      const n = Math.max(levels.length, (pb.levels || []).length);
-      for (let k = 0; k < n; k++) {
-        const lg = levels.find(l => l.level === k + 1), key = pi.type + ':' + k, open = app.petOpen === key;
-        const plan = (pb.levels || [])[k] || {};
-        const fl = ev.flags.filter(f => f.pet === pi.type && f.petLevel === k + 1);
-        const picks = lg ? lg.choices.filter(c => c.picked).map(c => c.picked.name) : [];
-        const ms = lg && ev.steps[lg.masterStep] ? ' · with master ' + stepLabel(ev.steps[lg.masterStep]) : ' · not reached';
-        const body = h('div', { class: 'petbody' });
-        const d = h('details', { class: 'card', open: open ? true : null },
-          h('summary', null, 'Pet level ' + (k + 1), h('small', null, ms + (plan.ability ? ' · ' + ABIL_SHORT[plan.ability] + ' +1' : '') + (picks.length ? ' · ' + picks.join(', ') : '')),
-            fl.length ? h('small', { class: fl.some(f => f.sev === 'error') ? 'bad' : 'warn' }, ' · ' + fl.length + ' flag' + (fl.length > 1 ? 's' : '')) : null), body);
-        d.addEventListener('toggle', () => { if (d.open) { if (app.petOpen !== key) { app.petOpen = key; render(); } } else if (app.petOpen === key) app.petOpen = null; });
-        if (open) add(body, petLevelEditor(x, pi.type, k));
-        parts.push(d);
-      }
-    } else parts.push(h('p', null, h('small', null, 'This pet levels automatically with its master.')));
-    return card(pi.name, parts);
-  });
+// a pet step key in the Build view: pet_<type>_<k> (k = pet level index), or pet_<type> for a pet that levels itself
+const petKey = (type, k) => 'pet_' + type + (k == null ? '' : '_' + k);
+function petStep(key) { const m = /^pet_([A-Za-z0-9]+)(?:_(\d+))?$/.exec(String(key)); return m ? { type: m[1], k: m[2] == null ? null : +m[2] } : null; }
+// the pet's level-ups you plan (pets you level yourself; ones that level themselves have none)
+function petLevelRows(b, ev, pi) {
+  if (pi.auto || pi.type !== 'AnimalCompanion') return [];
+  const pb = (b.pets || {})[pi.type] || {}, levels = pi.log.filter(l => !l.auto);
+  const n = Math.max(levels.length, (pb.levels || []).length), out = [];
+  for (let k = 0; k < n; k++) {
+    const lg = levels.find(l => l.level === k + 1), plan = (pb.levels || [])[k] || {};
+    out.push({ k, lg, plan, fl: ev.flags.filter(f => f.pet === pi.type && f.petLevel === k + 1),
+      picks: (plan.ability ? [ABIL_SHORT[plan.ability] + ' +1'] : []).concat(lg ? lg.choices.filter(c => c.picked).map(c => c.picked.name) : []),
+      master: lg && ev.steps[lg.masterStep] ? stepLabel(ev.steps[lg.masterStep]) : null });
+  }
+  return out;
+}
+function petSummary(x, ev, pi) {
+  const b = x.build, T = ev.final.pets.find(p => p.type === pi.type) || null, pb = (b.pets || {})[pi.type] || {};
+  const parts = [h('p', null, h('small', null, pi.type.replace(/([a-z])([A-Z])/g, '$1 $2') + ' · from ' + pi.source + ' · level ' + pi.level + (pi.target !== pi.level ? ' of ' + pi.target : '') +
+    (pi.auto ? ' · levels itself' : ' · levelled by you') + (pi.lost ? ' · lost' : '')))];
+  if (pi.extraPlanned) parts.push(flagLine({ sev: 'warn', text: pi.extraPlanned + ' planned pet level(s) beyond what the master’s level allows' }));
+  if (!pi.auto && pi.type === 'AnimalCompanion') {
+    const mx = ctl('input', { type: 'number', id: 'pet-max-' + pi.type, min: 0, max: 40, inputmode: 'numeric', placeholder: 'no cap', value: pb.maxLevel != null ? pb.maxLevel : '' },
+      (e, el) => update(y => { y.pets = y.pets || {}; const p = y.pets[pi.type] = Object.assign({ levels: [] }, y.pets[pi.type]); if (el.value === '') delete p.maxLevel; else p.maxLevel = Math.max(0, el.value | 0); }));
+    parts.push(h('div', { class: 'fgrid' }, field('Stop levelling the pet at (pending level-ups)', mx)));
+  }
+  if (T) parts.push(h('details', { class: 'card' }, h('summary', null, 'Pet totals'), totalsView(T, { feats: true })));
+  return parts;
+}
+// one pet level-up in the Build view: laid out as the character's (heading, the choices, back/next)
+function petStepView(x, ev, type, k) {
+  const pi = ev.pets.find(p => p.type === type);
+  if (!pi) return card(null, h('p', null, 'This pet is not in the build any more.'));
+  const rows = petLevelRows(x.build, ev, pi);
+  if (k == null || !rows[k]) return [h('div', { class: 'stephead' }, h('h2', null, pi.name, h('small', null, ' · ' + (rows.length ? 'pet' : 'levels itself with its master')))), card(null, petSummary(x, ev, pi))];
+  const r = rows[k];
+  const prev = () => go('build', k > 0 ? petKey(type, k - 1) : Math.max(0, x.build.levels.length - 1));
+  const next = () => { if (k < rows.length - 1) go('build', petKey(type, k + 1)); };
+  return [h('div', { class: 'stephead' }, h('h2', null, 'Pet level ' + (k + 1), h('small', null, ' · ' + pi.name),
+      h('small', { class: 'muted' }, ' · ' + (r.master ? 'with master ' + r.master : 'not reached yet') + ' · ' + (k + 1) + ' of ' + rows.length))),
+    card(null, petLevelEditor(x, type, k)),
+    h('div', { class: 'phasenav' }, btn('‹ Back', prev, 'outline secondary'), btn(k < rows.length - 1 ? 'Next: Pet level ' + (k + 2) + ' ›' : 'Last pet level', next, '', k < rows.length - 1 ? null : { disabled: true })),
+    petSummary(x, ev, pi)];
+}
+// the Edit view's pets: each pet's level-ups as a table, tap a row to edit it in place (as the Levels table)
+function petsCard(x, ev) {
+  if (!ev.pets.length) return null;
+  const b = x.build, T = ev.final;
+  return card('Pets', ev.pets.map(pi => {
+    const pt = T.pets.find(q => q.type === pi.type), rows = petLevelRows(b, ev, pi);
+    const head = h('p', null, h('strong', null, pi.name), h('small', null, ' level ' + pi.level + (pt ? ' · HP ' + pt.hp.total + ' · BAB ' + sign(pt.bab) + ' · ' + W.ABILITIES.map(a => ABIL_SHORT[a] + ' ' + pt.abilities[a].permanent).join(' ') : '') + (rows.length ? '' : ' · levels itself')));
+    if (!rows.length) return head;
+    const trs = rows.map(r => {
+      const key = pi.type + ':' + r.k, open = app.petOpen === key;
+      const er = r.fl.filter(f => f.sev === 'error').length, wa = r.fl.length - er;
+      const tr = h('tr', { class: 'go' + (open ? ' cur' : '') },
+        h('td', null, btn('Pet ' + (r.k + 1), () => { app.petOpen = open ? null : key; render(); }, 'outline secondary pm', { 'aria-expanded': String(open) })),
+        h('td', null, r.picks.length ? r.picks.join(', ') : h('small', { class: 'muted' }, r.lg ? 'nothing picked' : 'not reached'), r.master ? h('small', { class: 'muted' }, ' · ' + r.master) : null),
+        h('td', { class: 'num' }, er ? h('span', { class: 'bad' }, er + '✗') : null, er && wa ? ' ' : null, wa ? h('span', { class: 'warn' }, wa + '!') : null, !er && !wa ? h('span', { class: 'okc' }, '✓') : null));
+      return open ? [tr, h('tr', { class: 'inline-edit' }, h('td', { colspan: 3 }, h('div', { class: 'inline-step' }, petLevelEditor(x, pi.type, r.k))))] : tr;
+    });
+    return [head, h('div', { class: 'tw' }, h('table', { class: 'striped compact overview' },
+      h('thead', null, h('tr', null, h('th', null, 'Lvl'), h('th', null, 'Choices'), h('th', { class: 'num' }, 'Flags'))), h('tbody', null, trs)))];
+  }));
 }
 function petLevelEditor(x, type, k) {
   const b = x.build, pk = x.id + '|pet|' + type + '|' + k;
@@ -8992,9 +9026,8 @@ VIEWS.edit = function () {
           b.levels.some(L => L.kind === 'mythic') ? h('tr', { class: 'secrow' }, h('th', { colspan: 4 }, 'Mythic path')) : null,
           rows.filter((r, i) => b.levels[i] && b.levels[i].kind === 'mythic')))) : h('p', null, 'No levels yet.'),
       h('p', { class: 'btns' }, btn('+ Mythic rank', () => { mythicUp(); app.editOpen = entry().build.levels.length - 1; }, 'outline secondary'))),
+    petsCard(x, ev),
     spellBoard(x, ev),
-    ev.pets.length ? card('Pets', ev.pets.map(p => { const pt = T.pets.find(q => q.type === p.type); return h('p', null, h('strong', null, p.name), h('small', null, ' level ' + p.level + (pt ? ' · HP ' + pt.hp.total + ' · BAB ' + sign(pt.bab) + ' · ' + W.ABILITIES.map(a => ABIL_SHORT[a] + ' ' + pt.abilities[a].permanent).join(' ') : '')),
-      ' ', btn('Edit pet levels', () => go('build', 'pets'), 'outline secondary pm')); })) : null,
   ];
   return [buildHeader(x, ev, true), h('div', { class: 'sheet' }, h('div', { class: 'sheet-side' }, left), h('div', { class: 'sheet-main' }, right, rippleView(x, ev)))];
 };
@@ -9058,7 +9091,7 @@ function markDrops(ev, book, lvl, from) {
 }
 
 // =============================================================================================
-// Party view (story 3): roster + coverage matrix, drill into a character
+// Party view (story 3): the roster, drill into a character
 // =============================================================================================
 function activeParty() {
   let p = app.parties.find(q => q.id === app.party);
@@ -9074,16 +9107,6 @@ function mixedRulesNote(members) {
   return h('p', { class: 'warn' }, h('small', null, 'Party members use different rule sets. A party plays in one game, so this view uses the rules of ' +
     (members[0].build.name || 'the first member') + ' (' + ruleSummary(members[0].build) + ') for everyone; ' + odd.map(m => m.build.name || '(unnamed)').join(', ') +
     ' differ. Use the Rules view to align them.'));
-}
-function getCoverage(members) {
-  if (!app.features.party || !members.length) return null;
-  const key = JSON.stringify(members.map(m => m.build));
-  if (app.coverage && app.coverage.key === key) return app.coverage;
-  if (app.coverage && app.coverage.loadingKey === key) return app.coverage;
-  const c = app.coverage = { key: null, loadingKey: key, data: null, error: null };
-  call('coverage', { builds: members.map(m => m.build) }).then(d => { if (app.coverage === c) { c.key = key; c.loadingKey = null; c.data = d; scheduleRender(); } },
-    e => { if (app.coverage === c) { c.key = key; c.loadingKey = null; c.error = String(e.message || e); scheduleRender(); } });
-  return c;
 }
 function partyBar() {
   const p = activeParty();
@@ -9115,105 +9138,8 @@ VIEWS.party = function () {
       v => { if (v) { p.members.push(v); saveAll(); render(); } }), btn('New build in this party', () => { const id = addBuild(freshBuild(), true); p.members.push(id); saveAll(); go('build', 'char'); }, 'secondary')) :
       h('p', { class: 'btns' }, btn('New build in this party', () => { const id = addBuild(freshBuild(), true); p.members.push(id); saveAll(); go('build', 'char'); }, 'secondary'))));
   out.push(mixedRulesNote(members));
-  out.push(coverageCard(members));
   return out;
 };
-function coverageCard(members) {
-  if (!members.length) return null;
-  const evsM = members.map(m => evOf(m));
-  const parts = [];
-  if (!app.features.party) parts.push(h('p', null, h('small', { class: 'warn' }, 'Party coverage unavailable in this version (spell functions, buff overlaps, roles). Basic coverage from the builds’ totals:')));
-  else {
-    const c = getCoverage(members);
-    if (!c || (!c.data && !c.error)) parts.push(h('p', null, h('small', null, 'Working out party coverage…')));
-    else if (c.error) parts.push(h('p', null, h('small', { class: 'bad' }, 'Party coverage failed: ' + c.error.split('\n')[0])));
-    else parts.push(c.data && Array.isArray(c.data.sections) ? partyCoverage(c.data, members) : genericCoverage(c.data, members));
-  }
-  if (!app.features.party) { if (evsM.every(Boolean)) parts.push(basicMatrix(members, evsM)); else parts.push(h('p', null, h('small', null, 'Checking builds…'))); }
-  return card('Party coverage', parts);
-}
-// W.Party.coverage: {members, dc, sections:[{id, title, rows:[{label, cells:[per member], party, status, note}]}]}
-function partyCoverage(d, members) {
-  const val = v => {
-    if (v == null || v === false) return '';
-    if (v === true) return '✓';
-    if (Array.isArray(v)) return v.map(val).filter(Boolean).join(', ');
-    if (typeof v === 'object') {
-      if (v.members && Array.isArray(v.members)) return v.members.join(', ') + (v.spells && v.spells.length ? ' (' + (Array.isArray(v.spells) ? v.spells.slice(0, 4).join(', ') + (v.spells.length > 4 ? '…' : '') : v.spells) + ')' : '');
-      return v.name || v.label || v.text || (v.value != null ? String(v.value) + (v.who ? ' ' + v.who : '') : Object.entries(v).map(([a, b]) => a + ' ' + val(b)).join(', '));
-    }
-    return String(v);
-  };
-  const STATUS = { gap: ['bad', 'gap'], overlap: ['warn', 'overlap'], ok: ['okc', 'ok'], info: ['muted', ''] };
-  const hide = new Set(app.covHide || []);
-  const filter = h('div', { role: 'group', class: 'wrap-group' }, d.sections.map(s => h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(!hide.has(s.id)),
-    onclick: () => { app.covHide = hide.has(s.id) ? (app.covHide || []).filter(y => y !== s.id) : (app.covHide || []).concat(s.id); store.set('covHide', app.covHide); render(); } }, s.title)));
-  const onlyIssues = !!app.covIssues;
-  const issuesBtn = h('label', { class: 'switch' }, ctl('input', { type: 'checkbox', role: 'switch', id: 'cov-issues', checked: onlyIssues }, (e, el) => { app.covIssues = el.checked; render(); }), 'Only gaps and overlaps');
-  const head = h('thead', null, h('tr', null, h('th', null, ''), members.map((m, k) => h('th', { class: 'who', style: '--who: var(--s' + (k % 8 + 1) + ')' }, m.build.name || '(unnamed)')), h('th', null, 'Party'), h('th', null, '')));
-  const body = [];
-  for (const s of d.sections) {
-    if (hide.has(s.id)) continue;
-    const rows = s.rows.filter(r => !onlyIssues || r.status === 'gap' || r.status === 'overlap');
-    if (!rows.length) continue;
-    body.push(h('tr', { class: 'secrow' }, h('th', { colspan: members.length + 3 }, s.title)));
-    for (const r of rows) {
-      const st = STATUS[r.status] || STATUS.info;
-      body.push(h('tr', { class: r.status === 'gap' ? 'gaprow' : r.status === 'overlap' ? 'overrow' : null },
-        h('th', null, r.label), (r.cells || []).map(c => h('td', null, val(c))), h('td', null, h('strong', null, val(r.party))),
-        h('td', null, st[1] ? h('small', { class: st[0] }, st[1]) : null, r.note ? h('small', { class: 'muted' }, ' ' + r.note) : null)));
-    }
-  }
-  return h('div', { class: 'coverage' }, h('div', { class: 'ctx-filters' }, filter, issuesBtn),
-    d.dc != null ? h('p', null, h('small', { class: 'muted' }, 'Skill checks are judged against DC ' + (typeof d.dc === 'object' ? JSON.stringify(d.dc) : d.dc) + '.')) : null,
-    h('div', { class: 'tw' }, h('table', { class: 'striped compact matrix' }, head, h('tbody', null, body))));
-}
-// shows whatever W.Party.coverage returns: arrays of row objects become tables, nested objects become sections
-function genericCoverage(d, members) {
-  const names = members.map(m => m.build.name);
-  const cell = v => {
-    if (v == null) return '';
-    if (Array.isArray(v)) return v.map(y => typeof y === 'object' && y ? (y.name || y.label || JSON.stringify(y)) : y).join(', ');
-    if (typeof v === 'object') return v.name || v.label || v.text || Object.entries(v).map(([a, b]) => a + ': ' + (typeof b === 'object' ? JSON.stringify(b) : b)).join(', ');
-    if (typeof v === 'boolean') return v ? '✓' : '';
-    return String(v);
-  };
-  function table(rows) {
-    const cols = [...new Set(rows.flatMap(r => Object.keys(r)))].filter(k => !['guid', 'spell'].includes(k));
-    return h('div', { class: 'tw' }, h('table', { class: 'striped compact matrix' },
-      h('thead', null, h('tr', null, cols.map(c => h('th', null, /^\d+$/.test(c) && names[+c] ? names[+c] : c)))),
-      h('tbody', null, rows.map(r => h('tr', { class: r.gap || r.missing ? 'gaprow' : r.overlap ? 'overrow' : null }, cols.map((c, k) => h('td', null, k === 0 && (r.guid || r.spell) ? icon(r.guid || r.spell) : null, cell(r[c]))))))));
-  }
-  function section(title, v, depth) {
-    if (Array.isArray(v) && v.length && typeof v[0] === 'object') return [title ? h(depth ? 'h5' : 'h4', null, title) : null, table(v)];
-    if (v && typeof v === 'object' && !Array.isArray(v)) return [title ? h(depth ? 'h5' : 'h4', null, title) : null, Object.entries(v).map(([k, x]) => section(k.replace(/([a-z])([A-Z])/g, '$1 $2'), x, (depth || 0) + 1))];
-    return h('p', null, title ? h('strong', null, title + ': ') : null, cell(v));
-  }
-  return h('div', { class: 'coverage' }, section(null, d, 0));
-}
-function basicMatrix(members, evsM) {
-  const names = members.map((m, k) => h('th', { class: 'num who', style: '--who: var(--s' + (k % 8 + 1) + ')' }, m.build.name));
-  const rows = [];
-  const row = (label, vals, best, fmt) => {
-    const b = best === 'max' ? Math.max(...vals) : null;
-    rows.push(h('tr', null, h('th', null, label), vals.map(v => h('td', { class: 'num' }, v === b && vals.filter(y => y === b).length < vals.length ? h('strong', null, fmt ? fmt(v) : v) : (fmt ? fmt(v) : v))),
-      h('td', { class: 'num' }, b != null ? (fmt ? fmt(b) : b) : '')));
-  };
-  const Ts = evsM.map(e => e.final);
-  row('HP', Ts.map(T => T.hp.total), 'max');
-  row('BAB', Ts.map(T => T.bab), 'max', sign);
-  for (const [s, l] of [['SaveFortitude', 'Fortitude'], ['SaveReflex', 'Reflex'], ['SaveWill', 'Will']]) row(l, Ts.map(T => T.saves[s].total), 'max', sign);
-  for (const s of W.SKILLS) row(statName(s), Ts.map(T => T.skills[s].total), 'max', sign);
-  const bookRows = [];
-  Ts.forEach((T, k) => T.books.forEach(bk => { for (let l = 1; l <= Math.max(0, bk.maxSpellLevel); l++) bookRows.push([l, k, bk]); }));
-  for (let l = 1; l <= 10; l++) {
-    const vals = Ts.map(T => T.books.reduce((t, bk) => t + (bk.perDay[l] || 0), 0));
-    if (vals.some(v => v)) row('Slots L' + l, vals, 'max');
-  }
-  return h('div', { class: 'tw' }, h('table', { class: 'striped compact matrix' },
-    h('thead', null, h('tr', null, h('th', null, ''), names, h('th', { class: 'num' }, 'Best'))), h('tbody', null, rows)));
-}
-
 // =============================================================================================
 // Context view (story 4): one dense board for the party (or every build), with filters
 // =============================================================================================
@@ -9326,50 +9252,13 @@ VIEWS.context = function () {
   const failed = members.filter(m => failedEval.has(m.id));
   members = members.filter(m => !failedEval.has(m.id));
   const evsM = members.map(m => evOf(m));
-  const out = [h('div', { class: 'bhead' }, h('strong', null, 'Context: ' + scope), h('small', null, ' · ' + members.length + ' character' + (members.length === 1 ? '' : 's'))), filters];
+  const out = [h('div', { class: 'bhead' }, h('strong', null, 'Skills: ' + scope), h('small', null, ' · ' + members.length + ' character' + (members.length === 1 ? '' : 's'))), filters];
   if (failed.length) out.push(card(null, h('p', { class: 'bad' }, 'The engine could not check ' + failed.map(m => m.build.name || '(unnamed)').join(', ') + '; left out here. Open it in Build to see the error.')));
   if (!members.length) { out.push(card(null, h('p', null, 'No builds to show.'))); return out; }
   if (!evsM.every(Boolean)) { out.push(card(null, h('p', null, 'Checking builds…'))); return out; }
   const whoTh = m => h('th', { class: 'who', style: '--who: ' + color.get(m.id) }, h('button', { type: 'button', class: 'linkish', onclick: () => { app.active = m.id; saveAll(); go('edit'); }, title: m.build.name || '' }, tagless(m.build.name || '(unnamed)')));
-  if (!hide.has('timeline')) {
-    const maxN = Math.max(...evsM.map(e => e.steps.length));
-    const abbr = S => S.clsName ? S.clsName.replace(/[^A-Za-z]/g, '').slice(0, 3) : '?';
-    const cellOf = (m, S, i) => h('td', { class: (S.kind === 'mythic' ? 'myth' : '') + (S.flags.some(f => f.sev === 'error') ? ' badcell' : ''), title: stepTitle(S) },
-      h('button', { type: 'button', class: 'cellbtn', onclick: () => { app.active = m.id; saveAll(); go('build', i); } }, icon(S.cls), h('small', null, (S.kind === 'mythic' ? 'M' : '') + abbr(S))));
-    const head = h('thead', null, h('tr', null, h('th', null, ''), Array.from({ length: maxN }, (_, i) => h('th', { class: 'num' }, i + 1))));
-    const body = h('tbody', null, members.map((m, k) => h('tr', null, whoTh(m), evsM[k].steps.map((S, i) => cellOf(m, S, i)))));
-    out.push(card('Class timeline', h('div', { class: 'tw' }, h('table', { class: 'compact timeline' }, head, body)),
-      h('small', null, 'Each cell is one step in the order taken (M = mythic rank). Tap to open it.')));
-  }
-  if (!hide.has('stats')) {
-    out.push(card('Stats', h('div', { class: 'tw' }, h('table', { class: 'striped compact' },
-      h('thead', null, h('tr', null, h('th', null, ''), W.ABILITIES.map(a => h('th', { class: 'num' }, ABIL_SHORT[a])), ['BAB', 'HP', 'Fort', 'Ref', 'Will', 'Lvl'].map(c => h('th', { class: 'num' }, c)))),
-      h('tbody', null, members.map((m, k) => { const T = evsM[k].final; return h('tr', null, whoTh(m), W.ABILITIES.map(a => h('td', { class: 'num' }, T.abilities[a].permanent)),
-        h('td', { class: 'num' }, T.attacks.map(sign).join('/')), h('td', { class: 'num' }, T.hp.total),
-        ['SaveFortitude', 'SaveReflex', 'SaveWill'].map(s => h('td', { class: 'num' }, sign(T.saves[s].total))), h('td', { class: 'num' }, T.charLevel + (T.mythicLevel ? '/M' + T.mythicLevel : ''))); }))))));
-  }
   if (!hide.has('skills')) out.push(skillGridCard(members, evsM, whoTh));
   if (!hide.has('camp')) out.push(campCard(members, evsM, whoTh, setCtx));
-  if (!hide.has('spells')) {
-    const rows = [];
-    members.forEach((m, k) => evsM[k].final.books.forEach(bk => rows.push(h('tr', null, whoTh(m), h('td', null, bk.name), h('td', { class: 'num' }, bk.casterLevel),
-      Array.from({ length: 10 }, (_, l) => h('td', { class: 'num' }, l <= bk.maxSpellLevel ? (l === 0 ? (bk.known[0] ? '∞' : '—') : bk.perDay[l] || 0) + '/' + (bk.known[l] || 0) : ''))))));
-    out.push(card('Spellbooks', rows.length ? [h('div', { class: 'tw' }, h('table', { class: 'striped compact' },
-      h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Book'), h('th', { class: 'num' }, 'CL'), Array.from({ length: 10 }, (_, l) => h('th', { class: 'num' }, 'L' + l)))), h('tbody', null, rows))),
-    h('small', null, 'per day / known, by spell level')] : h('p', null, h('small', null, 'No casters.'))));
-  }
-  if (!hide.has('pets')) {
-    const rows = [];
-    members.forEach((m, k) => evsM[k].final.pets.forEach(pt => rows.push(h('tr', null, whoTh(m), h('td', null, pt.name), h('td', { class: 'num' }, pt.level), h('td', { class: 'num' }, pt.hp.total), h('td', { class: 'num' }, sign(pt.bab)),
-      h('td', null, W.ABILITIES.map(a => ABIL_SHORT[a] + ' ' + pt.abilities[a].permanent).join(' ')), h('td', null, h('small', null, (pt.feats || []).join(', ')))))));
-    out.push(card('Pets', rows.length ? h('div', { class: 'tw' }, h('table', { class: 'striped compact' },
-      h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Pet'), h('th', { class: 'num' }, 'Lvl'), h('th', { class: 'num' }, 'HP'), h('th', { class: 'num' }, 'BAB'), h('th', null, 'Abilities'), h('th', null, 'Feats'))), h('tbody', null, rows))) : h('p', null, h('small', null, 'No pets.'))));
-  }
-  if (!hide.has('coverage')) out.push(coverageCard(members));
-  if (!hide.has('flags')) {
-    out.push(card('Flags', members.map((m, k) => { const fl = evsM[k].flags; return h('details', null, h('summary', null, h('span', { class: 'who', style: '--who: ' + color.get(m.id) }, m.build.name), h('small', { class: evsM[k].errors ? 'bad' : 'okc' }, ' ' + evsM[k].errors + ' errors'), h('small', { class: 'warn' }, ', ' + evsM[k].warnings + ' warnings')),
-      fl.slice(0, 60).map(f => h('div', { class: 'rip' }, f.step >= 0 ? btn(evsM[k].steps[f.step] ? stepLabel(evsM[k].steps[f.step]) : '#' + (f.step + 1), () => { app.active = m.id; saveAll(); go('build', f.step); }, 'outline secondary pm') : null, flagLine(f)))); })));
-  }
   return out;
 };
 
@@ -10015,7 +9904,6 @@ noSave($('#build-pick'), e => { if (e.type !== 'change') return; app.active = e.
   if (!app.builds.some(y => y.id === app.active)) app.active = app.builds.length ? app.builds[0].id : null;
   app.party = store.get('party', null);
   const ctx = store.get('ctx', null); if (ctx && Array.isArray(ctx.hide)) app.ctx = { hide: ctx.hide, tab: ctx.tab, chars: Array.isArray(ctx.chars) ? ctx.chars : [], camp: ctx.camp && typeof ctx.camp === 'object' ? ctx.camp : {} };
-  app.covHide = store.get('covHide', []);
   app.view = store.get('view', app.builds.length ? 'build' : 'builds');
   if (!VIEWS[app.view]) app.view = 'builds';
   fromHash();
