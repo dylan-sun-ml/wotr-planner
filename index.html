@@ -9206,7 +9206,7 @@ const CAMP_ROLES = [
   { id: 'watch1', name: 'First watch', skills: ['SkillPerception'], what: 'spots a night attack', dc: c => 10 + c.enemy },
   { id: 'watch2', name: 'Second watch', skills: ['SkillPerception'], what: 'spots a night attack', dc: c => 10 + c.enemy },
   { id: 'alch', name: 'Alchemist', skills: ['SkillKnowledgeWorld'], what: 'cooking (potions need a caster)', dc: c => 15 },
-  { id: 'scribe', name: 'Scroll scribe', skills: ['SkillKnowledgeArcana', 'SkillLoreReligion'], what: 'scrolls: Arcana for arcane, Religion for divine', dc: c => 5 + c.scl, caster: true },
+  { id: 'scribe', name: 'Scroll scribe', skills: ['SkillKnowledgeArcana', 'SkillLoreReligion'], what: 'scrolls: Arcana for arcane, Religion for divine', dc: c => 5 + c.scl, caster: true, optional: true },
 ];
 function campCard(members, evsM, whoTh, setCtx) {
   const lvl = Math.max(...evsM.map(e => e.final.charLevel || 1));
@@ -9222,7 +9222,8 @@ function campCard(members, evsM, whoTh, setCtx) {
   const ok = (k, r) => !r.caster || (evsM[k].final.books || []).length > 0;
   const allowed = (k, r) => ok(k, r) && !(no[r.id] || []).includes(members[k].id);
   const n = members.length, R = CAMP_ROLES.length;
-  const score = (k, r) => allowed(k, r) ? chance(bonus(k, r), dc(r)) + bonus(k, r) / 1000 : -1;
+  // the five camp jobs are always manned before the optional scroll scribe (a watch nobody keeps is not an option)
+  const score = (k, r) => allowed(k, r) ? (r.optional ? 0 : 1000) + chance(bonus(k, r), dc(r)) + bonus(k, r) / 1000 : -1;
   // pinned jobs first; the rest get the assignment with the largest total chance (exact up to 14 characters)
   const pick = CAMP_ROLES.map(r => { const k = members.findIndex(m => m.id === pin[r.id]); return k >= 0 && allowed(k, r) ? k : -1; });
   const pinned = pick.map(k => k >= 0);
