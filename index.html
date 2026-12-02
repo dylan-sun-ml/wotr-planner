@@ -450,7 +450,7 @@ tr.secrow>th{background:var(--panel);color:var(--ink-strong);padding-top:.4rem}
 .buff-window{margin:.35rem 0}
 .buff-window .field input{width:5.5rem;margin-bottom:0}
 small.win{color:var(--accent)}
-table.buff-grid button.tg.area[aria-pressed=true]{opacity:.75}
+table.buff-grid td.area-span{text-align:center;vertical-align:middle}
 @media (max-width:767px){.buff-panel{position:static;height:auto;min-height:0}}
 /* dense rows: small type, tight cells, small toggles */
 table.buff-grid{font-size:var(--fs-s)}
@@ -6818,7 +6818,8 @@ table.overview td:nth-child(2){white-space:nowrap}
  *             wants:[{spell: guid, metamagic?, targets: [memberIndex..] | 'party', caster?: memberIndex, banned?: [memberIndex..],
  *                     from?: characterLevel, until?: characterLevel, note?}]}
  *   from/until: the want counts only at plan levels inside [from, until] (Heroism until Greater Heroism takes over).
- *   prefer: casters to use whenever they can; anyone else only covers what they cannot (cost COST_NOT_PREFERRED per cast).
+ *   prefer: casters to use whenever they can, in rank order (each later rank costs COST_PREFER_STEP more per buff, more than
+ *   a known-spell pick, so a lower rank casts only what the ones before it cannot); anyone else costs COST_NOT_PREFERRED.
  * Everything is deterministic: the same input always gives the same output (ties: cheapest slot, higher caster level, member order).
  *
  * Model (docs/SPELL_PLAN.md section 3):
@@ -6841,7 +6842,7 @@ table.overview td:nth-child(2){white-space:nowrap}
   const NODE_BUDGET = 20000;
   // C# Kingmaker.UnitLogic.Abilities.Metamagic → spell level cost (MetamagicHelper.DefaultCost)
   const MM_COST = { Empower: 2, Maximize: 3, Quicken: 4, Extend: 1, Heighten: 0, Reach: 1, CompletelyNormal: -1, Persistent: 2, Selective: 1, Bolstered: 1, Piercing: 1, Intensified: 1 };
-  const COST_UNMET = 1e6, COST_PICK_SPONT = 1000, COST_PICK_LEARNER = 300, COST_SCROLL = 500, COST_NOT_PREFERRED = 10000;
+  const COST_UNMET = 1e6, COST_PICK_SPONT = 1000, COST_PICK_LEARNER = 300, COST_SCROLL = 500, COST_NOT_PREFERRED = 10000, COST_PREFER_STEP = 2000;
   // checkpoints of a staged plan when the plan names none: the ends of the game's parts at ToyBox level 40 (Prologue 6, Acts 1-4)
   const DEFAULT_STAGES = [6, 11, 17, 28, 34];
   // is a want counted at plan level lv ('final' = after every level-up)?
@@ -7115,7 +7116,8 @@ table.overview td:nth-child(2){white-space:nowrap}
 
       // jobs: one cast each
       const jobs = [];
-      const prefer = buffPlan && buffPlan.prefer && buffPlan.prefer.length ? new Set(buffPlan.prefer) : null;
+      // ranked: the first preferred caster takes everything it can, the next only what the first cannot, and so on
+      const prefer = buffPlan && buffPlan.prefer && buffPlan.prefer.length ? new Map(buffPlan.prefer.map((m, r) => [m, r])) : null;
       wants.forEach((w, wi) => {
         if (!activeAt(w, atLevel)) return; // outside its from/until window at this plan level
         const wsid = db.byGuid.get(w.spell);
@@ -7205,7 +7207,7 @@ table.overview td:nth-child(2){white-space:nowrap}
           else if (bk.kind === 'learner' && this.scrollOk(c.ls)) { how = 'scroll'; if (!scrolled[m.i][bi].has(c.ls)) pick = COST_SCROLL; }
           else return null;
         }
-        const pref = prefer && !prefer.has(m.i) ? COST_NOT_PREFERRED : 0;
+        const pref = !prefer ? 0 : prefer.has(m.i) ? prefer.get(m.i) * COST_PREFER_STEP : COST_NOT_PREFERRED;
         return { c, sl, how, cost: pick + pref + sl * c.cost - (c.fav ? 0.5 : 0), pick: pick > 0 };
       };
       const bump = (mp, k, sign) => { const n = (mp.get(k) || 0) + sign; if (n <= 0) mp.delete(k); else mp.set(k, n); };
@@ -9496,11 +9498,13 @@ VIEWS.buffs = function () {
     at: field('Plan at', select('buff-at', lvOpts, String(plan.atLevel), v => savePlan(p, pl => { pl.atLevel = v === 'final' ? 'final' : +v; }))),
     apply: btn('Apply to builds', () => applyPlan(p, members), '', { disabled: !sol || !sol.learn.length || null, title: 'Write the planned known-spell picks (every checkpoint) into the builds' }) };
   const prefer = new Set(plan.prefer || []);
-  const preferRow = h('div', { class: 'btns buff-prefer' }, h('small', null, 'Cast by first:'), members.map((m, i) => h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(prefer.has(m.id)),
-    title: 'Preferred casters cast every buff they can; the others only cover the rest', onclick: () => savePlan(p, pl => {
-      const s2 = new Set(pl.prefer || []); if (s2.has(m.id)) s2.delete(m.id); else s2.add(m.id);
-      if (s2.size) pl.prefer = members.map(x => x.id).filter(id => s2.has(id)); else delete pl.prefer;
-    }) }, short[i])),
+  // ranked in click order: the first casts every buff it can, the second only what the first cannot, and so on
+  const rank = id => (plan.prefer || []).indexOf(id);
+  const preferRow = h('div', { class: 'btns buff-prefer' }, h('small', null, 'Cast by first, in order:'), members.map((m, i) => h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(prefer.has(m.id)),
+    title: 'Click in the order they should cast: the first takes every buff it can, the next only what the ones before cannot, and the rest only what no preferred caster can', onclick: () => savePlan(p, pl => {
+      const a = (pl.prefer || []).slice(), j = a.indexOf(m.id); if (j >= 0) a.splice(j, 1); else a.push(m.id);
+      if (a.length) pl.prefer = a; else delete pl.prefer;
+    }) }, rank(m.id) >= 0 ? (rank(m.id) + 1) + '. ' + short[i] : short[i])),
     sol && sol.stages ? h('small', { class: 'muted' }, ' · checked at levels ' + sol.stages.map(x => x.atLevel === 'final' ? 'final' : x.atLevel).join(', ')) : null);
   out.push(card(null, h('div', { class: 'buff-head' },
     h('div', null, h('h3', { class: 'card-title' }, 'Buff board · ' + p.name), h('small', { class: D.tools.statusCls }, status)),
@@ -9510,7 +9514,7 @@ VIEWS.buffs = function () {
         [btn('Clear', () => { closeDialog(); savePlan(p, pl => { pl.wants = []; }); }, ''), btn('Keep', closeDialog)]), 'outline secondary') : null)),
     preferRow,
     h('p', null, h('small', { class: 'muted' }, 'Tick who should get each buff; area buffs reach everyone. The planner picks the caster, the spell slots and (for spontaneous casters) which spells to learn at which level. ' +
-      'Casters marked “cast by first” take every buff they can; otherwise full-list casters (cleric, druid…) cost nothing, book learners use level-up picks or scrolls, and known picks are spent last. ' +
+      'Casters marked “cast by first” take every buff they can, in their order; otherwise full-list casters (cleric, druid…) cost nothing, book learners use level-up picks or scrolls, and known picks are spent last. ' +
       'A buff can have a level window (open its row): Heroism until Greater Heroism takes over. The plan is checked at the end of each part of the game and at every window’s last level, and each check keeps the spells learned before it.'))));
   if (buffUi.bitlOpen) out.push(bitlCard(p, members));
   if (sol) out.push(capacityCard(sol, members, short));
@@ -9700,19 +9704,20 @@ function buffTableRow(ctx, r, k) {
   const o = wantOps(ctx, r, k);
   return h('tr', { class: k != null ? 'wanted' : null },
     h('td', { class: 'buff-cell' }, buffInfo(ctx, r, k, o)),
-    ctx.members.map((m, i) => h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg' + (o.area ? ' area' : ''), 'aria-pressed': String(o.tset.has(m.id)), disabled: !o.can(i) || null,
-      title: o.area ? r.name + ' is an area buff: it reaches everyone near the caster' : !o.can(i) ? r.name + ' is self-only and ' + (m.build.name || '') + ' cannot cast it' : (o.tset.has(m.id) ? 'Remove ' : 'Give to ') + (m.build.name || ''),
+    o.area ? h('td', { class: 'tgt area-span', colspan: ctx.members.length }, h('small', { class: 'muted' }, 'area: reaches everyone near the caster, pets too'))
+    : ctx.members.map((m, i) => h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg', 'aria-pressed': String(o.tset.has(m.id)), disabled: !o.can(i) || null,
+      title: !o.can(i) ? r.name + ' is self-only and ' + (m.build.name || '') + ' cannot cast it' : (o.tset.has(m.id) ? 'Remove ' : 'Give to ') + (m.build.name || ''),
       'aria-label': r.name + ' on ' + (m.build.name || ''), onclick: () => o.toggle(i) }, o.tset.has(m.id) ? '✓' : ''))),
-    h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg all', 'aria-pressed': String(!!o.w && ctx.members.every((m, i) => !o.can(i) || o.tset.has(m.id))), 'aria-label': r.name + ' on everyone', onclick: o.all }, 'All')),
+    h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg all', 'aria-pressed': String(!!o.w && (o.area || ctx.members.every((m, i) => !o.can(i) || o.tset.has(m.id)))), 'aria-label': r.name + ' on everyone', title: o.area ? 'Area buff: on or off for the whole party' : null, onclick: o.all }, 'All')),
     h('td', null, casterSelect(ctx, r, k, o)),
     h('td', { class: 'plan' }, planCell(ctx, k)));
 }
 function buffCardRow(ctx, r, k) {
   const o = wantOps(ctx, r, k);
   return h('div', { class: 'buff-card' + (k != null ? ' wanted' : '') }, buffInfo(ctx, r, k, o),
-    h('div', { class: 'wrap-group chips' }, ctx.members.map((m, i) => h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(o.tset.has(m.id)), disabled: !o.can(i) || null,
+    h('div', { class: 'wrap-group chips' }, o.area ? h('small', { class: 'muted' }, 'Area: reaches everyone') : ctx.members.map((m, i) => h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(o.tset.has(m.id)), disabled: !o.can(i) || null,
       'aria-label': r.name + ' on ' + (m.build.name || ''), onclick: () => o.toggle(i) }, ctx.short[i])),
-      h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(!!o.w && o.w.targets === 'party'), onclick: o.all }, 'All')),
+      h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(!!o.w && (o.area || o.w.targets === 'party')), onclick: o.all }, 'All')),
     k != null ? h('div', { class: 'buff-card-foot' }, field('Caster', casterSelect(ctx, r, k, o)), h('div', { class: 'plan' }, planCell(ctx, k))) : null);
 }
 
