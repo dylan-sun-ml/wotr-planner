@@ -6821,7 +6821,7 @@ table.overview td:nth-child(2){white-space:nowrap}
  *   selfCast: true = each target casts it on itself (Mage Armor with the Archmage Armor mythic feat).
  *   enemy: true = an offensive spell (damage, control, debuff): no targets, `casts` slots a day (default fights) on its caster.
  *   casts: casts per day per target (area: per day). Default from the buff's duration (opts.durations {guid: text}) and
- *   buffPlan.fights (fights per rest): round-based buffs once per fight, minute-based every other fight, longer ones once.
+ *   buffPlan.fights (fights per rest): round-based buffs once per fight, a fixed 1 or 10 minutes every other fight, longer once.
  *   prefer: casters to use whenever they can, in rank order (each later rank costs COST_PREFER_STEP more per buff, more than
  *   a known-spell pick, so a lower rank casts only what the ones before it cannot); anyone else costs COST_NOT_PREFERRED.
  * Everything is deterministic: the same input always gives the same output (ties: cheapest slot, higher caster level, member order).
@@ -6850,12 +6850,13 @@ table.overview td:nth-child(2){white-space:nowrap}
   // checkpoints of a staged plan when the plan names none: the ends of the game's parts at ToyBox level 40 (Prologue 6, Acts 1-4)
   const DEFAULT_STAGES = [6, 11, 17, 28, 34];
   // is a want counted at plan level lv ('final' = after every level-up)?
-  // how many casts a day a buff needs when the party fights `fights` times per rest: round-based buffs once per fight,
-  // minute-based ones every other fight, 10 minutes/level and longer once a day
+  // how many casts a day a buff needs when the party fights `fights` times per rest: round-based buffs once per fight, a
+  // fixed short duration (1 minute, 10 minutes) every other fight, per-level minutes and longer once a day (1 minute/level
+  // is 10+ minutes by the time a party fights several times between rests)
   const castsFor = (dur, fights) => {
     const f = Math.max(1, Math.min(10, (fights | 0) || 1)); if (f === 1 || !dur) return 1;
     if (/round/i.test(dur)) return f;
-    if (/^1 minute|^\d+ minutes?$/i.test(dur)) return Math.ceil(f / 2);
+    if (/^\d+ minutes?$/i.test(dur.trim())) return Math.ceil(f / 2);
     return 1;
   };
   const activeAt = (w, lv) => { const x = lv === 'final' || lv == null ? Infinity : +lv; return (w.from == null || x >= w.from) && (w.until == null || x <= w.until); };
@@ -7187,6 +7188,10 @@ table.overview td:nth-child(2){white-space:nowrap}
           });
         }
       }
+      // at a checkpoint before the end, a cast that no allowed member can make at all yet (not on any list, book level too low,
+      // self-only buff whose target has no book for it yet) is "not yet", not missing: it is checked again at later checkpoints
+      const notYet = new Set();
+      if (atLevel !== 'final' && atLevel != null) for (let k = jobs.length - 1; k >= 0; k--) if (!jobs[k].cands.length && !jobs[k].alch) { notYet.add(jobs[k].wi); jobs.splice(k, 1); }
       // canonical order (fewest candidates first, then spell and targets) so the result does not depend on the order of the wants
       const jkey = j => j.sid + '|' + j.targets.join(',') + '|' + (j.self ? 1 : 0) + '|' + j.mm + '|' + (j.forced == null ? '' : j.forced) + '|' + Array.from(j.banned).sort().join(',');
       const order = jobs.map((j, k) => k).sort((a, b) => jobs[a].cands.length - jobs[b].cands.length || (jkey(jobs[a]) < jkey(jobs[b]) ? -1 : jkey(jobs[a]) > jkey(jobs[b]) ? 1 : 0) || jobs[a].wi - jobs[b].wi || a - b);
@@ -7299,7 +7304,7 @@ table.overview td:nth-child(2){white-space:nowrap}
         for (const w of this.diagnose(j, ms, finalLearn, finalUsed, finalFav)) if (!e.why.includes(w)) e.why.push(w);
       }
       for (const e of Array.from(byWant.values()).sort((a, b) => a.want - b.want)) unmet.push(e);
-      return { assignments, learn, freeKnown, slotUse, unmet };
+      return { assignments, learn, freeKnown, slotUse, unmet, notYet: Array.from(notYet).sort((a, b) => a - b) };
     }
 
     // why a known-spell pick cannot be scheduled: counts per exact spell level
