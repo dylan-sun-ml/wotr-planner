@@ -6818,6 +6818,8 @@ table.overview td:nth-child(2){white-space:nowrap}
  *             wants:[{spell: guid, metamagic?, targets: [memberIndex..] | 'party', caster?: memberIndex, banned?: [memberIndex..],
  *                     from?: characterLevel, until?: characterLevel, note?}]}
  *   from/until: the want counts only at plan levels inside [from, until] (Heroism until Greater Heroism takes over).
+ *   casts: casts per day per target (area: per day). Default from the buff's duration (opts.durations {guid: text}) and
+ *   buffPlan.fights (fights per rest): round-based buffs once per fight, minute-based every other fight, longer ones once.
  *   prefer: casters to use whenever they can, in rank order (each later rank costs COST_PREFER_STEP more per buff, more than
  *   a known-spell pick, so a lower rank casts only what the ones before it cannot); anyone else costs COST_NOT_PREFERRED.
  * Everything is deterministic: the same input always gives the same output (ties: cheapest slot, higher caster level, member order).
@@ -6846,6 +6848,14 @@ table.overview td:nth-child(2){white-space:nowrap}
   // checkpoints of a staged plan when the plan names none: the ends of the game's parts at ToyBox level 40 (Prologue 6, Acts 1-4)
   const DEFAULT_STAGES = [6, 11, 17, 28, 34];
   // is a want counted at plan level lv ('final' = after every level-up)?
+  // how many casts a day a buff needs when the party fights `fights` times per rest: round-based buffs once per fight,
+  // minute-based ones every other fight, 10 minutes/level and longer once a day
+  const castsFor = (dur, fights) => {
+    const f = Math.max(1, Math.min(10, (fights | 0) || 1)); if (f === 1 || !dur) return 1;
+    if (/round/i.test(dur)) return f;
+    if (/^1 minute|^\d+ minutes?$/i.test(dur)) return Math.ceil(f / 2);
+    return 1;
+  };
   const activeAt = (w, lv) => { const x = lv === 'final' || lv == null ? Infinity : +lv; return (w.from == null || x >= w.from) && (w.until == null || x <= w.until); };
 
   const stripAuto = build => {
@@ -7131,9 +7141,13 @@ table.overview td:nth-child(2){white-space:nowrap}
         if (w.caster != null && !(Number.isInteger(w.caster) && w.caster >= 0 && w.caster < ms.length)) { unmet.push({ want: wi, spell: w.spell, why: ['The chosen caster is not a member of this party'] }); return; }
         const sh = this.shape(wsid), meta = !!(w.metamagic && w.metamagic.length), banned = new Set(w.banned || []);
         const mk = (ts, self) => jobs.push({ wi, sid, wsid, lsids, mm, metas, heighten, school: this.schoolOf(wsid), targets: ts, self, forced: w.caster != null ? w.caster : null, banned, meta, name: (this.tagOf(wsid) || {}).name || db.name(wsid) });
-        if (sh.self) targets.forEach(t => mk([t], true));
-        else if (sh.area) { if (targets.length) mk(targets, false); }
-        else targets.forEach(t => mk([t], false));
+        // casts per day per target: set on the want, else from the buff's duration and the plan's fights per rest
+        const n = w.casts != null ? Math.max(1, Math.min(10, w.casts | 0)) : castsFor(opts.durations && opts.durations[w.spell], buffPlan.fights);
+        for (let r = 0; r < n; r++) {
+          if (sh.self) targets.forEach(t => mk([t], true));
+          else if (sh.area) { if (targets.length) mk(targets, false); }
+          else targets.forEach(t => mk([t], false));
+        }
       });
 
       // static candidates per job
@@ -7429,6 +7443,7 @@ table.overview td:nth-child(2){white-space:nowrap}
     return true;
   }
 
+  SpellPlan.castsFor = castsFor;
   W.SpellPlan = SpellPlan;
 })(typeof window !== 'undefined' ? window : globalThis);
 
@@ -7672,7 +7687,8 @@ function CORE(self) {
     },
     spellSolve(a) {
       const x = eng(a.builds[0].rules), SP = spellPlan(x), t0 = Date.now();
-      const sol = SP.solveStaged(a.builds, a.plan, { runs: runsFor(x, a.ids, a.builds), names: a.names, pets: a.pets || [] });
+      const durations = {}; for (const w of a.plan.wants || []) { const d = (DESCS || {})[w.spell]; if (d && d.dur) durations[w.spell] = d.dur; }
+      const sol = SP.solveStaged(a.builds, a.plan, { runs: runsFor(x, a.ids, a.builds), names: a.names, pets: a.pets || [], durations });
       delete sol.builds;
       sol.ms = Date.now() - t0;
       sol.names = names([sol.assignments, sol.learn, sol.slotUse, sol.unmet, sol.freeKnown]);
@@ -9429,9 +9445,9 @@ function buffPlanOf(p) {
 function solverPlan(plan, ids) {
   const ix = new Map(ids.map((id, i) => [id, i]));
   const prefer = (plan.prefer || []).map(id => ix.get(id)).filter(i => i != null);
-  return { atLevel: plan.atLevel, prefer, stages: plan.stages, wants: plan.wants.map(w => {
+  return { atLevel: plan.atLevel, prefer, stages: plan.stages, fights: plan.fights, wants: plan.wants.map(w => {
     const o = { spell: w.spell, targets: w.targets === 'party' ? 'party' : (w.targets || []).map(id => ix.get(id)).filter(i => i != null) };
-    if (w.from != null) o.from = w.from; if (w.until != null) o.until = w.until;
+    if (w.from != null) o.from = w.from; if (w.until != null) o.until = w.until; if (w.casts != null) o.casts = w.casts;
     if (w.caster != null && ix.has(w.caster)) o.caster = ix.get(w.caster);
     const bn = (w.banned || []).map(id => ix.get(id)).filter(i => i != null); if (bn.length) o.banned = bn;
     if (w.metamagic && w.metamagic.length) o.metamagic = w.metamagic.slice();
@@ -9496,6 +9512,8 @@ VIEWS.buffs = function () {
   // the controls used while working down the table live in the table's own pinned toolbar (buffGrid)
   D.tools = { status, statusCls: D.sol && D.sol.error ? 'bad' : sol && sol.unmet.length ? 'warn' : 'muted',
     at: field('Plan at', select('buff-at', lvOpts, String(plan.atLevel), v => savePlan(p, pl => { pl.atLevel = v === 'final' ? 'final' : +v; }))),
+    fights: field('Fights per rest', select('buff-fights', [1, 2, 3, 4, 5, 6].map(n => ({ value: String(n), label: String(n) })), String(plan.fights || 1),
+      v => savePlan(p, pl => { if (+v > 1) pl.fights = +v; else delete pl.fights; }), { title: 'Round-based buffs (Haste, Prayer, Displacement…) are cast once per fight, minute-based ones every other fight, 10 minutes/level and longer once a day. A row\'s Casts per day overrides this.' })),
     apply: btn('Apply to builds', () => applyPlan(p, members), '', { disabled: !sol || !sol.learn.length || null, title: 'Write the planned known-spell picks (every checkpoint) into the builds' }) };
   const prefer = new Set(plan.prefer || []);
   // ranked in click order: the first casts every buff it can, the second only what the first cannot, and so on
@@ -9619,7 +9637,7 @@ function buffGrid(p, plan, members, short, cat, sol, D) {
     h('thead', null, h('tr', null, h('th', null, 'Buff'), members.map((m, i) => h('th', { class: 'who' + (m.pet ? ' pet' : ''), title: m.build.name || '' }, short[i])), h('th', null, 'All'), h('th', null, 'Caster'), h('th', null, 'Plan'))),
     h('tbody', null, wantedHead, body, restHead, restRows)));
   const T = D.tools || {};
-  const toolbar = h('div', { class: 'buff-toolbar' }, h('div', { class: 'btns' }, T.at, T.apply, h('small', { class: T.statusCls }, T.status)), filters);
+  const toolbar = h('div', { class: 'buff-toolbar' }, h('div', { class: 'btns' }, T.at, T.fights, T.apply, h('small', { class: T.statusCls }, T.status)), filters);
   return h('section', { class: 'card buff-panel' }, toolbar, loading, grid, more);
 }
 function wantOps(ctx, r, k) {
@@ -9692,7 +9710,9 @@ function buffDetail(ctx, r, k, o) {
     (e, el) => o.set(x => { const v = parseInt(el.value, 10); if (v >= 1) x[key] = v; else delete x[key]; }), 'change'));
   return h('div', { class: 'buff-detail' }, d ? h('p', { class: 'desc' }, d) : h('p', null, h('small', { class: 'muted' }, d === null ? 'Loading the description…' : 'No description in the game data.')),
     o.w ? h('div', { class: 'btns buff-window' }, h('small', null, 'Wanted at character levels:'), lvInput('from', 'From'), lvInput('until', 'Until'),
-      h('small', { class: 'muted' }, 'Leave empty for the whole game. Set Until when a stronger buff replaces this one.')) : null,
+      field('Casts per day', ctl('input', { type: 'number', min: 1, max: 10, step: 1, id: 'buff-casts-' + k, value: o.w.casts != null ? o.w.casts : '', placeholder: 'auto', inputmode: 'numeric' },
+        (e, el) => o.set(x => { const v = parseInt(el.value, 10); if (v >= 1) x.casts = v; else delete x.casts; }), 'change')),
+      h('small', { class: 'muted' }, 'Leave levels empty for the whole game; set Until when a stronger buff replaces this one. Casts per day: auto follows Fights per rest and the duration.')) : null,
     o.w ? h('div', { class: 'btns' }, h('small', null, 'Never cast by:'), ctx.members.map((m, i) => o.cast.has(i) ? h('label', { class: 'switch' },
       ctl('input', { type: 'checkbox', id: 'buff-ban-' + k + '-' + i, checked: banned.has(m.id) }, (e, el) => o.set(x => {
         const b = new Set(x.banned || []); if (el.checked) b.add(m.id); else b.delete(m.id);
