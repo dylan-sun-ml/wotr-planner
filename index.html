@@ -6818,6 +6818,8 @@ table.overview td:nth-child(2){white-space:nowrap}
  *             wants:[{spell: guid, metamagic?, targets: [memberIndex..] | 'party', caster?: memberIndex, banned?: [memberIndex..],
  *                     from?: characterLevel, until?: characterLevel, note?}]}
  *   from/until: the want counts only at plan levels inside [from, until] (Heroism until Greater Heroism takes over).
+ *   selfCast: true = each target casts it on itself (Mage Armor with the Archmage Armor mythic feat).
+ *   enemy: true = an offensive spell (damage, control, debuff): no targets, `casts` slots a day (default fights) on its caster.
  *   casts: casts per day per target (area: per day). Default from the buff's duration (opts.durations {guid: text}) and
  *   buffPlan.fights (fights per rest): round-based buffs once per fight, minute-based every other fight, longer ones once.
  *   prefer: casters to use whenever they can, in rank order (each later rank costs COST_PREFER_STEP more per buff, more than
@@ -7139,8 +7141,11 @@ table.overview td:nth-child(2){white-space:nowrap}
         const metas = (w.metamagic || []).filter(x => MM_COST[x] != null);
         const targets = w.targets === 'party' || w.targets == null ? ms.filter(m => !m.pet).map(m => m.i) : [].concat(w.targets).filter(t => Number.isInteger(t) && t >= 0 && t < ms.length);
         if (w.caster != null && !(Number.isInteger(w.caster) && w.caster >= 0 && w.caster < ms.length)) { unmet.push({ want: wi, spell: w.spell, why: ['The chosen caster is not a member of this party'] }); return; }
-        const sh = this.shape(wsid), meta = !!(w.metamagic && w.metamagic.length), banned = new Set(w.banned || []);
+        const sh = this.shape(wsid); if (w.selfCast) sh.self = true; // e.g. Mage Armor with Archmage Armor: only a self-cast gets the bonus
+        const meta = !!(w.metamagic && w.metamagic.length), banned = new Set(w.banned || []);
         const mk = (ts, self) => jobs.push({ wi, sid, wsid, lsids, mm, metas, heighten, school: this.schoolOf(wsid), targets: ts, self, forced: w.caster != null ? w.caster : null, banned, meta, name: (this.tagOf(wsid) || {}).name || db.name(wsid) });
+        // an offensive want (damage, control, debuff on enemies): reserves `casts` slots a day (default one per fight) on a caster
+        if (w.enemy) { const ne = w.casts != null ? Math.max(1, Math.min(10, w.casts | 0)) : Math.max(1, Math.min(10, (buffPlan.fights | 0) || 1)); for (let r = 0; r < ne; r++) mk([], false); return; }
         // casts per day per target: set on the want, else from the buff's duration and the plan's fights per rest
         const n = w.casts != null ? Math.max(1, Math.min(10, w.casts | 0)) : castsFor(opts.durations && opts.durations[w.spell], buffPlan.fights);
         for (let r = 0; r < n; r++) {
@@ -9431,7 +9436,8 @@ function renameDialog(title, value, fn) {
 const BUFF_CHIPS = [['buff', 'Buff', t => t === 'buff'], ['protection', 'Protection', t => t.startsWith('protection')],
   ['cond', 'Condition removal', t => t.startsWith('cond:')], ['heal', 'Heal', t => t === 'heal'], ['revive', 'Revive', t => t === 'revive'],
   ['mobility', 'Mobility', t => t === 'mobility'], ['detection', 'Detection', t => t === 'detection'], ['dispel', 'Dispel', t => t === 'dispel'],
-  ['summon', 'Summon', t => t === 'summon'], ['utility', 'Utility', t => t === 'utility']];
+  ['summon', 'Summon', t => t === 'summon'], ['utility', 'Utility', t => t === 'utility'],
+  ['offense', 'Offense', t => /^(damage|aoe-damage|debuff|cc:)/.test(t)]];
 const buffUi = { q: '', castable: true, chips: [], shown: 80, open: null, cat: null, sol: null, bitl: null, bitlCfg: null, bitlSave: null };
 const phoneMq = matchMedia('(max-width: 639px)');
 try { phoneMq.addEventListener('change', () => scheduleRender()); } catch (e) { }
@@ -9447,7 +9453,7 @@ function solverPlan(plan, ids) {
   const prefer = (plan.prefer || []).map(id => ix.get(id)).filter(i => i != null);
   return { atLevel: plan.atLevel, prefer, stages: plan.stages, fights: plan.fights, wants: plan.wants.map(w => {
     const o = { spell: w.spell, targets: w.targets === 'party' ? 'party' : (w.targets || []).map(id => ix.get(id)).filter(i => i != null) };
-    if (w.from != null) o.from = w.from; if (w.until != null) o.until = w.until; if (w.casts != null) o.casts = w.casts;
+    if (w.from != null) o.from = w.from; if (w.until != null) o.until = w.until; if (w.casts != null) o.casts = w.casts; if (w.enemy) o.enemy = true; if (w.selfCast) o.selfCast = true;
     if (w.caster != null && ix.has(w.caster)) o.caster = ix.get(w.caster);
     const bn = (w.banned || []).map(id => ix.get(id)).filter(i => i != null); if (bn.length) o.banned = bn;
     if (w.metamagic && w.metamagic.length) o.metamagic = w.metamagic.slice();
@@ -9619,7 +9625,7 @@ function buffGrid(p, plan, members, short, cat, sol, D) {
   // wanted buffs first (in plan order), then the catalog
   const wanted = plan.wants.map((w, k) => ({ k, w, r: rowsBy.get(w.spell) || { spell: w.spell, name: nm(w.spell), level: {}, tags: [], target: 'ally', casters: [] } }));
   // attack spells (enemy target, or only damage/debuff/control tags: Acid Arrow, Acid Pit…) are not buffs: hidden unless searched for by name
-  const rest = cat ? cat.rows.filter(r => !wantIx.has(r.spell) && (!r.hostile || words.length && r.name.toLowerCase().includes(buffUi.q.toLowerCase().trim())) && match(r)) : [];
+  const rest = cat ? cat.rows.filter(r => !wantIx.has(r.spell) && (!r.hostile || chipOn.has('offense') || words.length && r.name.toLowerCase().includes(buffUi.q.toLowerCase().trim())) && match(r)) : [];
   const rowEl = phone ? buffCardRow : buffTableRow;
   const ctx = { p, plan, members, short, sol, cat, D };
   const body = [];
@@ -9643,10 +9649,12 @@ function buffGrid(p, plan, members, short, cat, sol, D) {
 function wantOps(ctx, r, k) {
   const { p, members } = ctx;
   const cast = new Set(r.casters.map(c => c.member));
-  const self = r.target === 'self';
+  const self = r.target === 'self' || !!(k != null && ctx.plan.wants[k] && ctx.plan.wants[k].selfCast);
   // an area buff (Bless, Prayer, Communal and Mass spells) reaches everyone near the caster, pets too: one switch, not per member
-  const area = !self && (r.target === 'party' || !!r.area);
   const w = k != null ? ctx.plan.wants[k] : null;
+  // an offensive spell (damage, control, debuff): no targets, it reserves casts per day on its caster
+  const enemy = w ? !!w.enemy : !!r.hostile;
+  const area = !enemy && !self && (r.target === 'party' || !!r.area);
   const chars = members.filter(m => !m.pet), hasPets = chars.length < members.length;
   const tset = w ? (area || w.targets === 'party' ? new Set((area ? members : chars).map(m => m.id)) : new Set(w.targets || [])) : new Set();
   const can = i => !self || cast.has(i);   // self-only: only members who can cast it on themselves
@@ -9655,7 +9663,7 @@ function wantOps(ctx, r, k) {
     if (kk < 0) { pl.wants.push({ spell: r.spell, targets: [] }); kk = pl.wants.length - 1; }
     fn(pl.wants[kk]);
     const x = pl.wants[kk];
-    if (x.targets !== 'party' && !(x.targets || []).length) pl.wants.splice(kk, 1); // no target left: not wanted
+    if (!x.enemy && x.targets !== 'party' && !(x.targets || []).length) pl.wants.splice(kk, 1); // no target left: not wanted
   });
   const toggle = i => area ? all() : set(x => {
     let t = x.targets === 'party' ? chars.map(m => m.id) : (x.targets || []).slice();
@@ -9664,11 +9672,12 @@ function wantOps(ctx, r, k) {
     x.targets = !self && t.length === chars.length && chars.every(m => t.includes(m.id)) ? 'party' : members.map(m => m.id).filter(y => t.includes(y));
   });
   const all = () => set(x => {
+    if (enemy) { if (w) delete x.enemy; else x.enemy = true; x.targets = []; return; }
     if (area) { x.targets = w ? [] : 'party'; return; }
     const allOn = members.every((m, i) => !can(i) || tset.has(m.id));
     x.targets = allOn ? [] : self || hasPets ? members.filter((m, i) => can(i)).map(m => m.id) : 'party';
   });
-  return { w, tset, can, toggle, all, set, cast, self, area };
+  return { w, tset, can, toggle, all, set, cast, self, area, enemy };
 }
 function planCell(ctx, k) {
   if (k == null) return null;
@@ -9713,6 +9722,8 @@ function buffDetail(ctx, r, k, o) {
       field('Casts per day', ctl('input', { type: 'number', min: 1, max: 10, step: 1, id: 'buff-casts-' + k, value: o.w.casts != null ? o.w.casts : '', placeholder: 'auto', inputmode: 'numeric' },
         (e, el) => o.set(x => { const v = parseInt(el.value, 10); if (v >= 1) x.casts = v; else delete x.casts; }), 'change')),
       h('small', { class: 'muted' }, 'Leave levels empty for the whole game; set Until when a stronger buff replaces this one. Casts per day: auto follows Fights per rest and the duration.')) : null,
+    o.w && !o.enemy && r.target !== 'self' ? h('div', { class: 'btns' }, h('label', { class: 'switch' }, ctl('input', { type: 'checkbox', role: 'switch', id: 'buff-selfcast-' + k, checked: !!o.w.selfCast },
+      (e, el) => o.set(x => { if (el.checked) x.selfCast = true; else delete x.selfCast; })), 'Each target casts it on themselves (e.g. Mage Armor with Archmage Armor)')) : null,
     o.w ? h('div', { class: 'btns' }, h('small', null, 'Never cast by:'), ctx.members.map((m, i) => o.cast.has(i) ? h('label', { class: 'switch' },
       ctl('input', { type: 'checkbox', id: 'buff-ban-' + k + '-' + i, checked: banned.has(m.id) }, (e, el) => o.set(x => {
         const b = new Set(x.banned || []); if (el.checked) b.add(m.id); else b.delete(m.id);
@@ -9724,20 +9735,21 @@ function buffTableRow(ctx, r, k) {
   const o = wantOps(ctx, r, k);
   return h('tr', { class: k != null ? 'wanted' : null },
     h('td', { class: 'buff-cell' }, buffInfo(ctx, r, k, o)),
-    o.area ? h('td', { class: 'tgt area-span', colspan: ctx.members.length }, h('small', { class: 'muted' }, 'area: reaches everyone near the caster, pets too'))
+    o.enemy ? h('td', { class: 'tgt area-span', colspan: ctx.members.length }, h('small', { class: 'muted' }, 'offense: cast on enemies' + (o.w ? ' · ' + (o.w.casts || ctx.plan.fights || 1) + ' a day' : '')))
+    : o.area ? h('td', { class: 'tgt area-span', colspan: ctx.members.length }, h('small', { class: 'muted' }, 'area: reaches everyone near the caster, pets too'))
     : ctx.members.map((m, i) => h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg', 'aria-pressed': String(o.tset.has(m.id)), disabled: !o.can(i) || null,
       title: !o.can(i) ? r.name + ' is self-only and ' + (m.build.name || '') + ' cannot cast it' : (o.tset.has(m.id) ? 'Remove ' : 'Give to ') + (m.build.name || ''),
       'aria-label': r.name + ' on ' + (m.build.name || ''), onclick: () => o.toggle(i) }, o.tset.has(m.id) ? '✓' : ''))),
-    h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg all', 'aria-pressed': String(!!o.w && (o.area || ctx.members.every((m, i) => !o.can(i) || o.tset.has(m.id)))), 'aria-label': r.name + ' on everyone', title: o.area ? 'Area buff: on or off for the whole party' : null, onclick: o.all }, 'All')),
+    h('td', { class: 'tgt' }, h('button', { type: 'button', class: 'tg all', 'aria-pressed': String(!!o.w && (o.area || o.enemy || ctx.members.every((m, i) => !o.can(i) || o.tset.has(m.id)))), 'aria-label': o.enemy ? 'Plan ' + r.name : r.name + ' on everyone', title: o.enemy ? 'Offensive spell: plan its casts per day (open the row to set them)' : o.area ? 'Area buff: on or off for the whole party' : null, onclick: o.all }, o.enemy ? 'Plan' : 'All')),
     h('td', null, casterSelect(ctx, r, k, o)),
     h('td', { class: 'plan' }, planCell(ctx, k)));
 }
 function buffCardRow(ctx, r, k) {
   const o = wantOps(ctx, r, k);
   return h('div', { class: 'buff-card' + (k != null ? ' wanted' : '') }, buffInfo(ctx, r, k, o),
-    h('div', { class: 'wrap-group chips' }, o.area ? h('small', { class: 'muted' }, 'Area: reaches everyone') : ctx.members.map((m, i) => h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(o.tset.has(m.id)), disabled: !o.can(i) || null,
+    h('div', { class: 'wrap-group chips' }, o.enemy ? h('small', { class: 'muted' }, 'Offense: cast on enemies') : o.area ? h('small', { class: 'muted' }, 'Area: reaches everyone') : ctx.members.map((m, i) => h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(o.tset.has(m.id)), disabled: !o.can(i) || null,
       'aria-label': r.name + ' on ' + (m.build.name || ''), onclick: () => o.toggle(i) }, ctx.short[i])),
-      h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(!!o.w && (o.area || o.w.targets === 'party')), onclick: o.all }, 'All')),
+      h('button', { type: 'button', class: 'outline secondary small', 'aria-pressed': String(!!o.w && (o.area || o.enemy || o.w.targets === 'party')), onclick: o.all }, o.enemy ? 'Plan' : 'All')),
     k != null ? h('div', { class: 'buff-card-foot' }, field('Caster', casterSelect(ctx, r, k, o)), h('div', { class: 'plan' }, planCell(ctx, k))) : null);
 }
 
