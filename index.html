@@ -5786,7 +5786,7 @@ table.overview td:nth-child(2){white-space:nowrap}
           cls: lvl.cls, clsName: db.id(lvl.cls) != null ? db.name(db.id(lvl.cls)) : null,
           classLevel: db.id(lvl.cls) != null ? u.classLevel(db.id(lvl.cls)) : 0,
           skillPoints: s.res.skillPoints || 0, attributePoint: !!(st && (lvl.kind !== 'mythic') && u.charLevel % 4 === 0),
-          selections: st ? this.selectionsOf(st, lvl) : [],
+          selections: st ? this.selectionsOf(st, lvl, u) : [],
           gained: this.gained(run.steps[i - 1] ? run.steps[i - 1].unit : null, u),
           flags: s.res.flags,
           totals: plainTotals(E.totals(u), E.db),
@@ -5828,13 +5828,18 @@ table.overview td:nth-child(2){white-space:nowrap}
       }
       return 'features';
     }
-    selectionsOf(state, lvl) {
-      const db = this.db;
+    /* hidden: the game shows every open feature selection as a level-up phase except a FeatureSelection with
+       HideNotAvailibleInUI whose own prerequisites fail (C#: CharGenVM.CreateNewOrUpdateFeaturePhases :271420,
+       UIUtilityUnit.IsHiddenByPrerequisites :438987). HideInUI alone does not hide it (Winter Witch shaman hexes). */
+    selectionsOf(state, lvl, u) {
+      const db = this.db, E = this.E;
+      const hiddenSel = (st, r) => r.t === 'BlueprintFeatureSelection' && !!r.HideNotAvailibleInUI &&
+        (u ? !E.meetsFeaturePrereqs(u, st.sel, st, state, false).ok : !!r.HideInUI);
       return state.selections.map(st => {
         const r = db.r(st.sel);
         return { sel: db.guid(st.sel), name: db.name(st.sel), index: st.index, source: st.source != null && typeof st.source === 'number' ? db.name(st.source) : null,
           phase: this.selectionPhase(st.sel, lvl), group: r.Group && r.Group !== 'None' ? r.Group : (r.Groups || [])[0] || null,
-          hidden: !!(r.HideInUI && !r.ShowThisSelection), parametrized: r.t === 'BlueprintParametrizedFeature',
+          hidden: hiddenSel(st, r), parametrized: r.t === 'BlueprintParametrizedFeature',
           picked: st.picked && st.picked.fid == null ? { feat: st.picked.mod, name: 'Mod content (' + st.picked.mod + ')', param: null, paramName: null } : st.picked ? { feat: db.guid(st.picked.fid), name: db.name(st.picked.fid), param: st.picked.param, paramName: st.picked.param != null ? this.E.paramName(st.picked.fid, st.picked.param) : null } : null };
       });
     }
@@ -6083,7 +6088,7 @@ table.overview td:nth-child(2){white-space:nowrap}
       const { res, u, before, entry, cls } = r, st = res.state;
       const out = { type, k, level: k + 1, masterStep: entry.masterStep, cls: db.guid(cls), clsName: db.name(cls),
         skillPoints: res.skillPoints || 0, attributePoint: st.nextCharacterLevel % 4 === 0, cap: st.nextCharacterLevel,
-        ranksBefore: {}, classSkills: SKILLS.filter(s => u.classSkills.has(s)), selections: this.selectionsOf(st),
+        ranksBefore: {}, classSkills: SKILLS.filter(s => u.classSkills.has(s)), selections: this.selectionsOf(st, null, u),
         flags: res.flags, totals: plainTotals(E.totals(u), E.db), archetypes: [] };
       for (const s of SKILLS) out.ranksBefore[s] = before.base[s] || 0;
       if (k === 0) {
